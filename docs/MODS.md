@@ -119,6 +119,11 @@ how much room there is), and one string must keep a zero at its end. Where it's 
 A text found in several places is refused unless `every = true` (or a narrower range): the same
 words can be a menu's and a file name's. The log says each one found (`mods: ... patch at ...`).
 
+`encoding = "utf-16"` is for a game whose text is wide strings (the 64-bit PC games' messages):
+the mod's UTF-8 is written as UTF-16 (little-endian), and a place is a whole string of 2-byte
+units at an even address, a zero unit before and after it. The 64-bit PC games also move a text
+longer than its room instead of refusing it ("The PC games", below).
+
 `[[patch]]` at an address does the same for one place, and any bytes. `tools/modtext.py`
 writes them: `tools/modtext.py strings DUMP [LO HI] > text.tsv` lists the strings in a RAM dump
 (the Python core's `HK_PY_EE_DUMP=FRAME:FILE`; any core's memory saved from address 0) with their
@@ -232,7 +237,7 @@ description = "What it does, in a line or two."
 [[patch]]                       # bytes in the game's memory
 address = 0x0191cdb8            # where, as the core's mem() takes it (the main CPU's address)
 # module = "popn.dll"           # the PC games: address is an offset in this module of the game's
-original = "46524545 20504c41 59"   # hex: what must be there (spaces are ignored)
+original = "46524545 20504c41 59"   # hex: what must be there (spaces are ignored); ?? a byte not carried (below)
 replace  = "4d4f4444 45442120 21"   # hex: what goes there (as long as original)
 # once = true                   # apply the first time only (default: whenever original is there again)
 # while_rate = true             # in place only while a [[rate]] is on, original back otherwise
@@ -252,6 +257,19 @@ replace = "COINS"               # what goes in its place: no longer than its roo
 # from = 0x00100000             # where to look (the emulated machines need it: their program's
 # to   = 0x00400000             #   text, so a copy in a loading buffer isn't taken for it)
 # every = true                  # each place it's found (default: it must be in one place only)
+# encoding = "utf-16"           # the game's text is UTF-16 (wide strings); default "shift-jis"
+# module = "game.dll"           # (the 64-bit PC games) the module it's in (default: the game's DLL)
+# refs = [0x34a1f2, 0x34a2c0]   # (the 64-bit PC games) the code using it by a rip-relative operand,
+                                #   for one longer than its room (below, "The PC games")
+
+[[font]]                        # (the 64-bit PC games) letters the game's own faces lack, from another
+fallback = "Noto Sans"          # the face to take them from: an installed family, or the one in `file`
+# file = "fonts/NotoSans-Bold.ttf"   # a font file in the mod's folder, registered for the game only
+# for = "GameFaceName"          # only the game's fonts of this face (default: every face it uses)
+# weight = 800                  # 100-900 (default: the game font's own)
+# scale = 1.0                   # its em against the game font's (0.5-2)
+# rise = 0.0                    # moved up by this part of the em (-0.5-0.5)
+# chars = "àâçéèêëîïôûùüœ«»"    # only these letters (default: any the face lacks)
 
 [[rate]]                        # the machine's vsync at another rate while the game is somewhere
 hz = "display"                  # the display's refresh rate (no window: 119.88), a number (30-1000),
@@ -283,6 +301,43 @@ level_db = 1                    # dB, -20 to 20: in place of game.toml's [sound]
 Numbers are decimal or `0x` hex. A mod is checked when it's loaded: an unknown key, a `game` other
 than the one being started, a patch whose `original` and `replace` differ in length, or a
 missing `from` file stops the game with a message saying which.
+
+### Bytes a patch doesn't carry (`??` in `original`)
+
+A patch's `original` is as long as its `replace`, so a long patch (a function of the game's
+rewritten) would carry as many of the game's bytes as it writes. It needn't: `original` only has to
+recognise the place, and in `original` a `??` stands for a byte that **isn't carried and isn't
+compared**. The patch is there to be made when every byte it carries is there (the `??` ones may
+be anything); already made when its `replace` is there, as before:
+
+```toml
+[[patch]]
+module = "game.dll"
+address = 0x123450
+original = "e8 ?? ?? ?? ?? 84 c0 ?? ?? ?? ?? ?? ?? ?? ?? ?? 48 8d 0d ?? ?? ?? ??"   # 23 bytes, 8 carried
+replace  = "b0 01 90 90 90 84 c0 ..."                                            # still 23 bytes
+```
+
+- `original` and `replace` stay as long as each other; `replace` has no `??` (every byte it
+  writes is the mod's).
+- Where the original is put back (a `while_rate` or `between_ticks` patch as its [[rate]] goes off;
+  the emulated cores and the 32-bit PC games), the bytes at the `??` are the ones read from the
+  game's memory as the patch went in (kept with the patch), never the pattern's. A patch HIRAKU
+  didn't put in itself (its `replace` found there already) isn't taken out.
+- With a `??`, at least **4** bytes are carried, or the mod is refused ("carries 3 of its bytes: ...
+  at least 4"). A patch with no `original` (a cheat) is unchanged. A `value` or `per_picture`
+  patch's `original` is its value: no `??` there. A [[hook]]'s `original` keeps every byte (its code
+  is moved and run elsewhere: no `??`, refused with a message); [[find]] already has its own `??`.
+- Which bytes to carry: the ones most particular to the program's build. A call's or jump's
+  4-byte displacement (`e8 xx xx xx xx`) and a rip-relative operand's (`48 8d 0d xx xx xx xx`)
+  change with almost every build, so 8 to 12 of them, spread over the region, rarely match
+  another version of the program at the same address; a function's prologue (`48 89 5c 24 08`),
+  padding (`cc cc`) or a `ret` match nearly anywhere. Check on each version you have that the
+  pattern matches the one it's for and not the others (the full bytes guaranteed that by length).
+- Everywhere patches are put in: the emulated cores, the 32-bit PC games' DLL (with a DLL moved
+  away from its base, a relocated field partly under a `??` is compared as the loader relocated
+  it) and the 64-bit loader (a `module` patch there is never taken out).
+- HIRAKU 0.17.0 and before refuse such a mod ("'original' isn't hex").
 
 ## Hooks, settings and actions (the mod API)
 
@@ -414,7 +469,7 @@ byte order and the program's SHA-1, and exits:
 ```
 $ hiraku-firebeat --game bm3final --mod-api
 mod API 1
-capabilities: hook settings script input choose messages memory actions quiet draw fonts
+capabilities: hook volume-parts settings script input choose messages files press memory actions quiet draw fonts volume
 registers: r0 r1 ... r31 cr xer lr ctr
 memory: big-endian
 program: 1b5bd916011107a82f5324558f60c1cbb144c0e3 (.../dumps/bm3final/program.bin)
@@ -427,8 +482,9 @@ machine is emulated (not the PC games, whose memory is their own process's); `ac
 (PLAN.md section 27), which builds the program's functions at start and puts a hook's step in
 before its instruction, and `hiraku-pc` for the 32-bit PC games (pop'n music 15 on, the PC IIDX
 games, the ee'MALL station, the last 32-bit PC pop'n), whose hooks go into the game's own process
-(below, "The PC games"); not yet the 64-bit PC pop'n. `game-script`, `game-memory` and `game-call`
-(below, "Game scripts") `hiraku-pc` for the same 32-bit PC games. A Firebeat game's
+(below, "The PC games"), and for the 64-bit PC games (2026-12-07: below, "Hooks and game scripts on the
+64-bit PC games"). `game-script`, `game-memory`, `game-call`, `find` and `store` (below, "Game scripts",
+"The kept store") `hiraku-pc` for the same PC games, 32-bit and 64-bit. A Firebeat game's
 own binary (`hiraku-bm3final`, built from source with the game's code compiled in) has no hooks:
 given a mod that needs them, it starts `hiraku-firebeat` from its own folder in its place, with
 `--game` and the same options (on Windows, where a release has only `hiraku-firebeat` anyway, it
@@ -487,7 +543,8 @@ end
 
 **Capabilities** (`requires`): `script` for `script =`, and for a hook's `call` with `hook`;
 `input` for `on_input`; `draw` for `draw_game` and `draw_window`; `memory` for `hk.read*` and
-`hk.write*`; `volume` for `hk.volume` and `hk.level` (below, "The game's volume"); `files` for
+`hk.write*`; `volume` for `hk.volume` and `hk.level` (below, "The game's volume"; `volume-parts`,
+the core's, for `hk.volume(db, part)`: a mod may list it, or ask `hk.has("volume-parts")`); `files` for
 `hk.file`; `messages` for `[[messages]]` and `on_message` (below, "Messages"); `fonts` for the
 launcher to hand the game the scripts' font (`:font_text` works without it, in the fonts the game
 has: below, "Text in any language"). A script that defines a callback its `requires` doesn't allow
@@ -569,12 +626,28 @@ ones; a colour is `0xRRGGBB` (opaque), `0xAARRGGBB`, or `hk.rgb(r, g, b [, a])`,
 | `hk.rgb(r, g, b [, a])` | a colour |
 | `hk.api` | the mod API's version, 1 |
 | `hk.volume([db])` | (requires `volume`) this mod's adjustment of the game's output level, -24 to +6 dB, summed with the other mods' (below, "The game's volume"); the adjustment back |
+| `hk.volume(db, part)`, `hk.volume(nil, part)` | (requires `volume`; a core with `volume-parts`) the same for a part of the game's sound, `"music"` or `"se"`, set or read apart from the whole and from each other (below, "The game's volume"); the part's adjustment back. Another part is an error naming the two; on a core without parts an error naming `hk.has("volume-parts")` |
 | `hk.level()` | (requires `volume`) the game's own mix since the last call, before any volume: its peak and mean level in dBFS, the seconds it covers, the samples held at full scale after the volumes; nil the first time and when nothing came |
 | `hk.word(name)` | a word the game shows its mods (its game.toml's `[[word]]`s: "song", "cursor_song"...), now; nil where the game has none of that name |
 | `hk.file(name)` | (requires `files`) a text file of the mod's: the player's, beside its settings, else the mod's own folder's (below, "A mod's files"); nil when neither has it |
 | `hk.game` | the game's id ("iidx16"): a mod for every game tells them apart by it |
 | `hk.screen()` | the screen the game is on (its game.toml's `[[screen]]`s: below, "Which screen the game is on"), nil when none is known |
 | `hk.has(name)` | true where this core and build have that capability (`--mod-api`'s list), else false: what a mod.toml can't ask. Older builds have no `hk.has`: `hk.has and hk.has("quiet")` |
+| `hk.press(name [, frames])` | (requires `press`) one of the game's controls pressed for the player, by its name in the cabinet's table ("Coin 1", "1 Player Start"), held `frames` frames (1-600, default 8) and let go (below, "Pressing the game's controls"); true when queued |
+| `hk.controls_read()` | how many times the game has read its controls since it started, 0 before its first read; nil where the core can't tell (below) |
+
+**Pressing the game's controls** (`press`, 2026-12-07): `hk.press` gives the game a control as an
+input script or a macro does (`runtime/host/macro.h`): down from the next frame, up after its
+frames, through the core's own controls as a player's, and seen by the mods' `on_input` as one.
+Presses asked one after another run one after another, at least 16 frames apart, after any macro
+already going; a name the game hasn't is said in the log and gives nothing. Every build has it
+(older ones refuse a mod that `requires` it, with the usual message); never while drawing.
+`hk.controls_read()` says when pressing is any use: a PC game's polls of its board (hiraku-pc:
+the 32-bit games' DLL and the 64-bit loader count them), 0 until its first. A coin put in before that
+first poll is lost, as on a cabinet whose PC is still starting: the game takes the board's coin count
+it first reads as its start. The emulated machines read their controls as memory from their first
+frame and can't say when their program starts to look: nil there. The "Credits at start" mod below
+uses both.
 
 **The sandbox**: Lua 5.4's base library less `dofile`, `loadfile` and `require` (`load` takes text
 only; `collectgarbage` only `"count"`; `print` goes to the log), and `string` (less `dump`),
@@ -641,6 +714,10 @@ after frame costs a draw a piece, and only the rows that changed are sent; a scr
 own list for that. `HK_MOD_KEEP=0` (a test switch) sends every piece each time, as before. The
 game layer is laid over a copy of the game's picture on the CPU, once for the frame and once for
 each in-between picture (`--smooth-motion`): a few hundredths of a millisecond each for a few texts.
+So a script with `draw_game` keeps the game's picture on the CPU: where the picture is otherwise
+handed over on the graphics card (the 64-bit PC games' `--gpu-picture`) it is read back every frame
+while that mod is on, and the start-up line names the mod. Scripts without `draw_game` (pressing
+controls, reading memory, drawing in the window only) never read the picture and cost no read-back.
 
 The window's slow-frame lines name its parts when there's something to say: "; of the window's
 work: the picture 0.4 ms (1 drawn), mods' game layer 0.1 ms (2 pictures), mods' window layer 6.1 ms
@@ -652,7 +729,7 @@ the work: what the graphics card does later shows in the flush, the swaps, the h
 frame"); nothing is made to wait just to time it.
 
 Not there yet (later versions of the API): hooks on the other cores (DJ Main, System 573, Twinkle,
-the Konami Python games, the 64-bit PC pop'n), pictures and sounds from a mod's files, files chosen
+the Konami Python games), pictures and sounds from a mod's files, files chosen
 again while the game runs (a change applies from the next start, below).
 
 ### Game scripts (the PC games)
@@ -660,7 +737,8 @@ again while the game runs (a change applies from the next start, below).
 On a PC game the mod's `script` runs in hiraku-pc, beside the game: its controls, its frames, its
 drawing. What has to happen inside the game, on its own thread at one of its instructions, is a
 second file's: `game_script = "game.lua"`, a Lua 5.4 file run **inside the game's own process**
-(the 32-bit PC games, 2026-12-01). A hook's `call` names a function of it, which sees and changes
+(the 32-bit PC games, 2026-12-01; the 64-bit PC games, 2026-12-07: below, "Hooks and game scripts on
+the 64-bit PC games"). A hook's `call` names a function of it, which sees and changes
 the game's registers, reads and writes the game's memory, calls the game's functions, and may skip
 the game's code or return from its function. The two scripts share nothing but the **shared
 store** (`hk.shared`) and the mod's settings; the sample in `tests/mods/sample-game-script`
@@ -692,8 +770,9 @@ end
 ```
 
 - **Capabilities**: `game-script` for `game_script` and a PC hook's `call`; `game-memory` for
-  `hk.read*`, `hk.write*`, `hk.write_code`; `game-call` for `hk.call`. `--mod-api` lists them for
-  the 32-bit PC games only. A function of the game script that isn't there refuses its hook (said
+  `hk.read*`, `hk.write*`, `hk.write_code`, `hk.read_string`; `game-call` for `hk.call`; `store` for
+  `hk.store_get` and `hk.store_set` (below, "The kept store"). `--mod-api` lists them for the PC
+  games, 32-bit and 64-bit. A function of the game script that isn't there refuses its hook (said
   in `pc.log` and hiraku-pc's log); one used without its capability in `requires` is an error.
 - **The registers** (`r`, only during its call): `r.eax` .. `r.edi`, `r.eflags` (32 bits, 0 and up;
   `r.eax = -1` is 0xffffffff), their parts `r.al r.ah r.ax` (and of ecx, edx, ebx; `r.sp r.bp r.si
@@ -746,6 +825,153 @@ end
   (`bin/pc/hiraku-lua32.dll`) is loaded into the game only when a mod has one. A hook with a call
   costs about 0.2 µs each time its instruction runs with an empty function (measured under Wine:
   the registers, x87 and SSE saved, the script entered); a fixed hook about 0.01 µs.
+- **Added 2026-12-07, in both** (the 32-bit games' DLL is built from the same file): `hk.read64(a)`,
+  `hk.write64(a, v)` (8 bytes; Lua's integers are 64-bit, the same bits: one above 2^63 reads
+  negative), `hk.read_string(a [, max])` (the bytes up to their first zero, 256 by default, 65536 at
+  most; nil where the first can't be read), `hk.module(name)` (a module of the game's process by its
+  file's name: where it is in this run and its size; nil when it isn't loaded), `hk.bits` (32 or 64),
+  `hk.store_get` / `hk.store_set` (below). Fixed then: `hk.ret(v)` without a `pop` was an error that
+  stopped the script (its arguments were read after its answer was pushed); it returns v, pop 0.
+
+### Hooks and game scripts on the 64-bit PC games
+
+Since 2026-12-07 the 64-bit loader (`hiraku-pc64.exe`, the games with `[pc] loader = "pc64"`) has
+`[[hook]]`, `game_script`, `[[find]]` and `[[action]]` `call`, as the 32-bit PC games have them
+(above, and "The PC games" below), with these differences:
+
+- **Addresses are offsets in the game's DLL** (the DLL the loader starts: `machine.txt`'s `exe`), as a
+  64-bit `[[patch]]`'s `address` with `module` is: `at`, `skip_to`, a hook's memory (`set = 0x1a2b0`),
+  `[[find]]`'s `from` and `to`, all as a disassembler shows the DLL from 0 (the address at its
+  preferred base less that base). A hook's `module` isn't there yet: only the game's DLL is hooked.
+- **`original` is required** for every hook (the bytes at `at`, hex, as a disassembler shows them): a
+  hook without it is refused as the mod is read. A 64-bit DLL's code is all there once it's loaded (no
+  unpacking), so a hook whose bytes aren't there is never waited for: it is left out, and `pc.log`
+  says so with the bytes ("mods: X: its hook at +1a2b0 isn't the program this mod was made for: left
+  out (its original bytes ..., there: ...)"). A `[[patch]]` whose original bytes aren't there once the
+  DLL is loaded gets the same line (it is still looked at each frame, in case the game writes them).
+- **Registers** (`set`/`add`/`sub`, `when`, `base`, and a game script's `r`): `rax rcx rdx rbx rsp rbp
+  rsi rdi r8`-`r15 rflags`, 64 bits. A fixed hook's `value` is a 32-bit number, sign-extended for a
+  register (`set = "rax"`, `value = -1` is all ones); memory is 1, 2 or 4 bytes. `base` may be any of
+  the 16. `rsp` is read only. In a game script, `r.rax` .. `r.r15`, `r.rflags` read and write the
+  whole 64 bits (Lua's integers are 64-bit: a pointer keeps every bit; one above 2^63 reads negative,
+  the same bits); `r.eax`, `r.r8d`... the low 32 (written: the upper half cleared, as the CPU does);
+  `r.ax`, `r.r8w`... 16; `r.al`, `r.sil`, `r.r8b`... 8; `r.ah`..`r.bh`; the flags `r.cf r.pf r.af
+  r.zf r.sf r.of` (and `r.df` to read). `rsp` is read only.
+- **Skip and return**: `hk.skip(a)` goes on at `a` (an offset in the game's DLL, or this run's
+  address); `hk.skip()` without one goes on after the hooked instruction: at a `call`, the call isn't
+  made (set `r.rax` first for its result). An address among the instructions the jump covers (after
+  the first) goes on at their moved copy, so skipping one instruction of two works; one inside an
+  instruction is said and ignored. `hk.ret(v)` returns from the function with rax v: only where
+  `rsp` points at the return address (the function's first instruction, or its `ret`). There is no
+  `pop` (x64 functions take no arguments off the stack: refused in mod.toml, an error in `hk.ret`).
+- **`hk.call(a, ...)`**: the Windows x64 convention (the first four in rcx, rdx, r8, r9, the rest on
+  the stack with the 32 bytes of room under them), up to 16 whole numbers or pointers (true, false,
+  nil as 1, 0, 0), rax back (one value). A convention's name may come second, as a 32-bit mod writes
+  it (`"cdecl"`, `"stdcall"`, `"thiscall"`, `"fastcall"` or `"win64"`: on x64 they are one). No float
+  arguments or results. The call is made from C, so the game's function has a proper caller: an
+  exception it throws and catches itself is its own; one that leaves it is the game's.
+- **Addresses in the script** are this run's (`hk.read*`, `hk.write*`, `hk.call`, a pointer read
+  from memory). `hk.module("game.dll")` gives the DLL's place (and its size), so `base + 0x1a2b0` is
+  a function's; `hk.moved(o)` does the same for the game's DLL (an offset in it, or an address at its
+  preferred base), `hk.unmoved(a)` gives the offset back; `hk.program()` its place, size and
+  preferred base. `hk.found(name)` and `hk.find(...)` give offsets too.
+- **The hooked place** (runtime/pc64/hooks.c): a 5-byte `jmp` to HIRAKU's code in a block within 2 GB
+  of the DLL. The instructions it covers are moved there whole (runtime/pc/hookplace.h): rip-relative
+  operands and relative jumps re-pointed (a short one made long); a `call` among them returns into
+  the game's code (its 8-byte return address pushed, then a jump: no register or flag touched), so a
+  hook **at a call instruction** ("when the game calls F from here", the commonest) sees the call's
+  arguments in rcx, rdx, r8, r9 and the stack, before F runs. Refused, left out (said): an indirect
+  call that isn't the last instruction covered, or one through `[rsp]`; an operand more than 2 GB
+  from that block; and what the 32-bit hooks refuse (code that ends before 5 bytes, a loop or jecxz,
+  a branch or pointer into the covered bytes, a function's start among them from the DLL's exception
+  directory, a `[[patch]]` over them). An instruction covered that faults runs in HIRAKU's code, where
+  the game's own exception handlers don't see it as theirs.
+- **The game's state kept**: every general register and the flags (those the steps don't change),
+  and, around a script's call, the whole x87/SSE/AVX state (XSAVE: every vector register the game may
+  hold, not only the ABI's volatile ones; FXSAVE where the CPU has no XSAVE); the script runs with
+  the x87 and SSE as Lua wants them. A place with fixed steps only saves no vector register (its code
+  uses none). Threads, depth, budgets and stops as above.
+- **Costs**: with no hook, no game script and no find, nothing is added to the game. The game scripts'
+  DLL (`bin/pc/hiraku-lua64.dll`) is loaded only when a mod has one. Measured under Wine on this PC: a
+  call through a script's hook (an empty function) about 0.29 µs, a fixed hook's step about 0.014 µs.
+- **Not there yet**: a hook in another module than the game's DLL (`module`), a `[[patch]]` at a
+  `[[find]]`'s place on the 64-bit games, `[[rate]]`'s word-watching patches (the 64-bit games run at
+  their own 120 Hz), float arguments to `hk.call`.
+
+`pc.log` (the save folder's) has the loader's lines (`hiraku-pc64: mods: ...`): each hook in place
+with the bytes it moved, each left out and why, the game scripts started and stopped, the kept
+stores read; hiraku-pc's log says the same in its words.
+
+**A worked example** (a made-up game and function, made-up offsets and bytes): the game's DLL
+`game.dll` calls `choose_track(player, track)` at offset `0x41a2c0`, a 5-byte `call`
+(`e8 3b 10 02 00`); the mod remembers each player's last track and offers it at the next start
+through another function of the game's, `set_cursor(player, track)` at `0x41b000`.
+
+```toml
+name = "Last track"
+game = "made-up-game"
+api = 1
+requires = ["hook", "game-script", "game-memory", "game-call", "store"]
+game_script = "game.lua"
+
+[[hook]]
+at = 0x41a2c0                    # the call to choose_track (an offset in game.dll)
+original = "e8 3b 10 02 00"      # required on the 64-bit games
+call = "on_choose"
+
+[[hook]]
+at = 0x41a900                    # the menu's start (made up): mov [rsp+8], rbx; sub rsp, 0x20
+original = "48 89 5c 24 08"
+call = "on_menu"
+```
+
+```lua
+local base = hk.module("game.dll")
+local SET_CURSOR = base + 0x41b000
+
+function on_choose(r, at)              -- before the call: rcx = player, rdx = track
+  hk.store_set("player " .. r.rcx, r.rdx)
+end
+
+function on_menu(r, at)                -- rcx = the player whose menu opens
+  local last = hk.store_get("player " .. r.rcx)
+  if last then hk.call(SET_CURSOR, r.rcx, last) end
+end
+```
+
+### The kept store (`store`)
+
+A game script can keep what it learns from one run of the game to the next: named strings and whole
+numbers in a small file of its mod's own, read as the game starts and written when they change.
+`requires` lists `store` (2026-12-07: the PC games' game scripts, 32-bit and 64-bit).
+
+- `hk.store_get(key)`: the string or whole number kept under `key` (a string), nil when there's none.
+- `hk.store_set(key, value)`: a string or a whole number (a number with a fraction is an error;
+  nil lets the key go); true, or false and why when a limit refuses it (nothing changed then).
+- **Limits**: 4096 keys, a key 1 to 128 bytes, a string 4096 bytes, 1 MB of keys and strings in all;
+  whole numbers are 64-bit. Keys and strings are any bytes (UTF-8 text, or binary).
+- **Where**: `<saves>/mod-store/<the mod's folder>.txt`, the game's save folder: the one `--nvram`
+  names, or the launcher's for the mod set (a mod set's own saves have their own stores). One file a
+  mod, every key of its in it; two mods' stores never meet.
+- **When it's written**: by a thread of the game scripts' DLL, at most every 2 seconds while it
+  changes (a new file written and flushed to the disk, then renamed over the old: a PC switched off
+  at the wall leaves the last whole file, or the one before it, never half of one; a new copy left
+  whole by a stop before its rename is taken at the next start), and once more as the game's process
+  ends. A change made in the last 2 seconds before the power goes is lost. A store that can't be
+  written (a full disk, a read-only folder) is said once in `pc.log` and tried again while the game runs.
+- **The file** (UTF-8 text, the keys sorted, so the same store is the same file):
+  ```
+  # HIRAKU mod store 1
+  player 1	i	1042
+  player 2	s	a text
+  # end 2
+  ```
+  a tab between key, kind (`i` a whole number, `s` a string) and value; in keys and strings `\\`,
+  `\t`, `\n`, `\r` and `\xNN` (other control bytes) stand for themselves. A player may edit it while the
+  game isn't running; a file that isn't whole (no end line, a line that isn't an entry, an end line
+  that doesn't count its entries) is said in `pc.log` and the entries read before the fault are kept.
+- The host script (`script`, in hiraku-pc) has no store: it can pass what it wants kept to the game
+  script through `hk.shared`.
 
 ### Files and patches chosen by a setting (`choices`, `when`, `[[files]]`)
 
@@ -1411,6 +1637,50 @@ gives nil. It costs a comparison and a multiply-add a sample, only while a scrip
 For measuring a level by ear or by tool, `HK_WINDOW_WAV=FILE` (a test switch) writes the sound as it
 goes to the device, after the volumes and the clamp, into a WAV file (32-bit float stereo).
 
+### The sound's parts: `hk.volume(db, "music")`, `hk.volume(db, "se")`
+
+A core that can tell its sound's parts apart says `volume-parts` (`--mod-api`, `hk.has`). There a
+script can set two parts apart: `hk.volume(-12, "music")`, `hk.volume(-6, "se")`;
+`hk.volume(nil, "music")` reads a part's, and each call gives the part's adjustment back. The rules
+are the whole's: each mod's held to -24..+6 dB, the mods' summed and held again, a mod's counting
+until it sets another and going when its script is stopped or the game ends; a change goes in a
+straight line over 30 ms. The parts and the whole multiply: `hk.volume(-6)` with
+`hk.volume(-6, "music")` is -12 dB on the music.
+
+Today the Firebeat games with the sound board have parts: beatmania III and its later versions,
+pop'n music 4 to 8, pop'n music Animelo 1 and 2 and Mickey Tunes (not Keyboardmania or
+ParaParaParadise, whose sound is elsewhere):
+
+- `"music"`: what the board plays from its disk as it goes: a song's preview on the sound select, a
+  song's backing track. (The board tells them by how the sound program starts their voices, a loop
+  longer than the voice: the ring it refills from the disk while it plays.)
+- `"se"`: every other voice: the system sounds (cursor, decide, coin), **the keys' sounds**, and the
+  menus' own music where it is loaded whole and played (the title, attract and demo music, the mode
+  select's and results' loops). Those are "se" here, not "music".
+
+So in a song, `"se"` holds the keys' sounds with the system sounds, and `"music"` the backing track
+only: a mod that wants a song's balance kept (keys against backing) uses the whole-output form
+during a song, `hk.volume(db)`, and the parts on the selects.
+
+Unlike the whole's, a part's adjustment is made **in the core's own mix**: it is in recordings (F6,
+`--record`), `--wav`, digests and what `hk.level` measures, and the game's own spectrum display
+(beatmania III) sees it. The core reads the adjustments at its next block of sound, so a script's
+call lands at the same machine time in every run: the same mod and input script give the same
+sound, with or without a window. With both parts at 0 dB the board's sound is what it is without
+them, to the bit.
+
+A mod that should also run on cores without parts lists only `volume` and asks:
+
+```lua
+if hk.has("volume-parts") then hk.volume(-12, "music")
+else hk.volume(-12) end   -- (no parts here: the whole)
+```
+
+Listing `volume-parts` in `requires` instead makes the mod load only where the core has it.
+Ask one way or the other before the first two-argument call: HIRAKU 0.17.0 and before have no
+parts, their `hk.volume` doesn't look at a second argument and sets the whole (their `hk.has` says
+false, and they refuse a mod whose `requires` lists `volume-parts`).
+
 ### The game's sound level (`[sound]` in mod.toml)
 
 `--even-volume` (on by default; docs/PLAY.md, "Sound levels") plays each game at about one loudness:
@@ -1512,6 +1782,27 @@ mean less the song's (for example, a song at -11.0 dBFS where the quietest is -1
 over -1 dBFS and a positive value clip: prefer lowering. The measure is the game's own mix, the same
 whatever volume, so it can be taken with the table in use.
 
+## Credits at start (`games/all/mods/credits-at-start`)
+
+A mod for every game, off until ticked: a cabinet without free play comes up with its credits in,
+rather than the operator pressing the coin switch 99 times. Each time the game starts, once it has
+read its controls (`hk.controls_read()`) and then **Seconds to wait once the game reads its coin
+slot** (default 10), it presses "Coin 1" (`hk.press`) **Credits at start** (0-99, default 99) times
+**Coins a credit costs** (1-10, default 1: set it as the game's own test-mode setting is), one coin
+every 20 frames (99 coins: about 17 s at 120 frames a second), then nothing more for that run. The
+coins come on the start-up screens, minutes before anyone could reach a stage; a game started again
+gets them again. Settings are kept once for all games (`<saves>/mod-settings/all/`).
+
+Where the core can't say when the game reads its controls (the emulated machines: see "Pressing the
+game's controls") it gives nothing and says so in the log; a game without a "Coin 1" control gets
+nothing either (the log's "unknown input"). On the 64-bit PC beatmania IIDX (checked 2026-12-07 in
+the test rig, the older cabinet's board): the game counts coins from the board's count as it first
+reads it (coins put in before were lost, those during the rest of its start-up kept), shows them as
+CREDIT at the bottom right, and holds 99 at most (110 coins showed 99), so the default can't go
+over; a coin put in while the mod's are coming adds to them. Its credits don't outlive the game:
+started again after ending with 99, it showed 0, so each start's coins can't add up past 99.
+The operator's coins-a-credit setting isn't read by the mod: set its own to match.
+
 ## beatmania III's turntable (`games/bm3final/mods/iidx-turntable`)
 
 The Final judges a scratch from the turntable's moves over the last 8 frames (issue 15, 2026-11-15:
@@ -1525,6 +1816,77 @@ index `mod 2`, the sum over 2 entries) and the turn back 4 counts, as beatmania 
 feels. Checked in a scripted stage, the scratch state read each frame: three flicks 5 frames apart
 were one scratch for 18 frames, now three of 2; a flick, one back and one forward 2 frames apart
 were a scratch that ended at the turn back, now three. Not checked on real hardware or by ear.
+
+## beatmania III's floppy disk after every stage (`games/bm3final/mods/save-every-stage`)
+
+THE FINAL (program HIKARU.EXE of GCC01-JC) writes a player's floppy disk once a credit, after the
+name entry, under a box (FD WRITING, FD OK) that holds the game until it's done: a credit that
+never gets there (a long session, the power cut, a mod that keeps the stages coming) leaves nothing
+on the disk. After each stage's result screen the game brings the player's data in memory up to
+date; this mod, off until ticked, asks for the save right then too. `[[patch]]`s only: a few calls
+of the game's pointed at code of the mod's own (no game code in the mod), for that program only.
+
+- **When:** after the data update of each stage but the last (the game saves after the last one
+  itself), in kobako and shikomi and in the third loop with a sound select before each stage (the
+  mode select's mode 3, not one of the three it shows at first); only when the credit has a disk,
+  its player played the stage and no load or save is under way. The save then runs during the
+  sound select (or the CONTINUE screen after a failed stage), with no box. A song chosen before it
+  has ended loads once it has: the screen stays dark after the choice (the select's own fade out)
+  until then, 30 s at most. The text score sheet's player count is kept at the request: on the way
+  to CONTINUE the game clears the players for a moment, and the sheet would be named for 0 players.
+- **The scrambling:** the game's file (`BM35.DAT`) is scrambled with the game's one random number
+  generator, seeded again before each number drawn. The kernel switches threads at interrupts and
+  the floppy thread also gives the processor up every 64 bytes, right after a seed and before the
+  next draw, so in the background the game's own threads drew and seeded the generator in between
+  and the file came out unreadable (DATA ERROR (3) at the next load). The mod makes each of the
+  save's draws one system call of its own, which the kernel runs with interrupts off: the
+  generator's state put aside, seeded with the seed the save asked for, the number drawn, the state
+  put back. The numbers are the ones the game's own save draws, and the game's random numbers are
+  left as they were (the game's save at the end of the credit no longer seeds them from the clock
+  either).
+- **Memory:** the mod's code at 0x80002bc0-0x80002e13 and its data at 0x80002e20-0x80002f13, which
+  the program leaves unused, after iidx-1p-side's code (which ends at 0x80002bb4); iidx-turntable
+  patches only its own function.
+- **Left out:** tsunagi (its stages follow each other with no sound select between them); event
+  mode, which never saves (the game's own way).
+
+Checked (2026-12-08, headless; a test script clears every stage and picks the song as soon as the
+sound select opens, or after 12 s on it; `HK_FDC_LOG` and `oracle/fdc.py list`; the disk's files
+read with mtools):
+
+- A three-stage kobako credit on a new disk, then a second credit: the drive wrote after stages 1
+  and 2 and at the end of the credit; the disk has `BM35.DAT` and `BASIC1P.TXT` only, the sheet with
+  the three songs played once each; the second credit loaded it (FD OK). A machine started afresh
+  loads the disk too (FD OK, the credit with its disk), as well as one from a run cut right after
+  stage 1's save, whose sheet has stage 1's song only. The same in `hiraku-bm3final` and
+  `hiraku-firebeat` (the same disk, byte for byte, after stage 1).
+- A failed stage with CONTINUE taken: the save ran during the CONTINUE screen; the sheet keeps its
+  name (`BASIC1P.TXT`, no `BASIC0P.TXT`).
+- The disk taken out (the Floppy control) before stage 1's save: that save ends in WRITE ERROR,
+  silently, and the next song doesn't wait for it; put back, stage 2's save and the end-of-credit
+  save wrote it and it loads afresh. A different disk put in instead would be written over, as by
+  the game's own save at the end.
+- With iidx-1p-side ticked as well: every patch of both in place, the same saves, the disk loads.
+- Against the same script without the mod, the song chosen after 12 s: the stages start on the same
+  frames in both runs, the end-of-credit save is asked for on the same frame, and the songs' sound
+  is the same (the third stage's to the sample, the second's within 5 samples); the save ended about
+  8 s into the sound select. The pictures differ in single frames here and there (about 1 % of a
+  stage's, the first stage's too, before any save: the patched stage loop runs interpreted, which
+  moves where interrupts are taken), and on the sound select while the save runs, where its timer
+  runs about a second behind.
+- The song chosen at once: the song waits for the save, its start about 6.4 s later (dark screen),
+  then plays at its full level. The music's place against the stage's own clock depends on the
+  moment the song starts, in the game without the mod too (two runs without it, the songs started at
+  other moments, differ by up to a frame from 6 s into the third song on), so a song started later
+  can sit a frame off the run without the mod; no run here had a song while a save ran.
+- Host cost: the frames during a save took no more host work than without the mod (p99 3.6 to 5.8
+  ms either way, both programs): the generator stays the game's recorded code; the scrambler's
+  patched body and the mod's own code run interpreted, about 5.7 million instructions a save.
+
+Not checked: the third loop's mode (not reached in a script); two players (the second player's
+Start wasn't taken in the scripts tried); a stage shorter than a save, so that the end-of-credit
+save would be asked for while a background one still runs (its box would then show FD OK when the
+first one ends); a disk changed for another player's mid-credit; real disks; by ear.
 
 ## beatmania's 1P side as IIDX's (`games/<id>/mods/iidx-1p-side`)
 
@@ -2209,6 +2571,151 @@ The mode's mix is louder: the same attract music and demonstration song measured
 than in the standard mode (the core's sound), so the mod's `[sound] level_db = -1` takes the place
 of the game's +14 dB while it's on (above, "The game's sound level").
 
+## The 64-bit PC beatmania IIDX's straight start (`games/iidx33/mods/premium-start`)
+
+STANDARD goes straight to the music select, as in free play, with the two paid choices a player
+makes after it taken for him: Premium Start paid by PASELI without the payment window, and the DJ
+VIP PASS BLACK used without the pass screen. Two settings, both on by default:
+
+| setting | |
+|---|---|
+| Premium start | PASELI usable for the card, STANDARD chosen (the payment window's mode 0) and one player in: the window doesn't open, the game's own PASELI consume for Premium Start is sent at once and its "PASELI used" box shows. Every other case is the game's own: its window in the other modes or with two players, the credit payment when PASELI isn't usable |
+| DJ VIP PASS BLACK | in STANDARD with one player in (a player with data): the pass set to BLACK and marked used, then the music select. Neither pass screen shows (the BLACK one, nor GOLD / PLATINUM after a PASELI start), whatever the player's V-discs |
+
+Three patches in the game's own code (the payment window's opening state, the STANDARD flow's
+choice of the screen after the mode select, and the mode select's "does a pass screen follow?" for
+its music fade), made for the program of data version 2026081900. Each recognises its place by a
+few of the game's bytes there (0.2: the two long ones carry 12 of theirs, mostly calls' and
+rip-relative operands' displacements, the rest `??`: "Bytes a patch doesn't carry" above): on
+another program they aren't there, the patch never goes in (the run log lacks its `patch at ... in
+place` line) and the game is as it is. The rewritten function keeps its own
+prologue and stack frame, as its unwind entries describe it.
+
+What the player sees: STANDARD, the payment window's frame for a moment as it opens, the "PASELI
+used" box, then the music select. With only "Premium start", the DJ VIP PASS screen follows as
+without the mod; with only "DJ VIP PASS BLACK", the game's own payment window, then the music select.
+
+Seen on the rig (2026-12-07, HIRAKU's server with its test settings, docs/EAMUSE3.md): the premium
+consume sent (paseli-log-LDJ: detail=/eacoin/sp_start_1p payment=130); three stages, all failed,
+the same song on each (BLACK's same song again), the pass card in the music select's corner; pc
+save's V-discs with `vip_pass_black` on: 0 -> 7 (earned 7), 250 -> 150; a refused payment (the test
+setting paseli 2): the game's "insufficient balance", the entry cancelled, the next start working;
+STEP UP, CLASS and PREMIUM FREE with their own windows; PASELI off (credit start), and beside the
+French translation and "Credits at start", straight to the music select. Not seen: two players in.
+
+Cautions:
+- BLACK is used whatever the player's V-discs. With the network's `<vip_pass_black/>` the game
+  takes the pass's 100 off the count it sends back (pc save's orb_data rest_orb, never below 0)
+  and says the pass was used (use_vip_pass): a network may refuse that, or count it otherwise, for
+  a player with fewer than 100.
+- In free play (or the event mode) the game opens no payment window: the premium part never runs
+  there (the BLACK part does).
+- The premium part spends the player's PASELI at each credit (130 in the cabinet's own price table
+  against 100 for a standard start).
+
+## The 64-bit PC beatmania IIDX's song list position (`games/iidx33/mods/keep-song-position`)
+
+Without the mod, the first music select of a credit opens on the newest version folder's bar. With
+it (0.3), a player's first music select of a credit opens on the last song **that player** chose, in
+its folder, the cursor on it, at the difficulty it was played on (BEGINNER to LEGGENDARIA): chosen in
+the credit before, in any earlier credit, or before the game was restarted. Each player is known by the IIDX ID of the card that logged in; two players in one
+credit get the song of the one who chose last, each at the difficulty of their own last pick. A kept
+difficulty is given only when the game's own check says the player can choose it on that song now
+(the chart is there and open to the player: on the test rig ANOTHER and HYPER of a new song were
+open only with the premium start); otherwise the song comes back at the difficulty the game opens a
+credit on, since the music select looks for the song at the difficulty it is given and would stay
+on the song's folder. It goes with the straight start
+(`premium-start`) and with `credits-at-start`.
+
+- **Later stages** of a credit are the game's own: it opens them on the song just played when it can
+  play it again (with DJ VIP PASS BLACK), on the newest folder otherwise. The mod changes nothing there.
+- **Who gets the usual opening**: a guest (no card: never another player's song), a player with
+  nothing kept yet, a player the game itself opens on its recommendations for beginners (the game's
+  navigation on, or a player it still treats as new: a fresh test player kept getting them over
+  three credits), a song the game doesn't have.
+- **The setting** "Each player's own last song" (the launcher, **Mods…**, the mod, **Settings…**):
+  1 (the default) per player; 0, one place for the whole cabinet: whoever chose last, guests
+  included, as 0.1 did. "Back at its difficulty too": 1 (the default) the kept difficulty; 0, the
+  song only, at the difficulty the game opens a credit on.
+- **Where it is kept**: the mod's kept store, `<saves>/mod-store/keep-song-position.txt` in the
+  game's save folder (see "The kept store"): one line a player, the player's IIDX ID with the music
+  id of the song and its difficulty (0 BEGINNER, 1 NORMAL, 2 HYPER, 3 ANOTHER, 4 LEGGENDARIA; the
+  cabinet's own players' IDs, so the file stays in that folder; delete it to forget every player).
+  A line kept by 0.2 (no difficulty) still gives the song, at the game's difficulty. The run log
+  says how many entries were read and "kept for 1P (A)" / "restored for 1P (A)" (B, N, H, A, L),
+  never an ID.
+
+How: two hooks with a game script, each at a `call` of the game's music select: where a song is
+chosen (the game's setter of its own "last song", the song's record in rcx: its music id is kept for
+each card's player on the credit, by IIDX ID, `/dp` added in DP, with the chart that side has under
+the cursor, asked of the music select's own list), and where the music select reads
+that "last song" to open on it (at a credit's first stage, when the game has none of its own, the
+script gives the player's song instead: the music id turned back into the game's record by the game's
+own lookup, and the kept difficulty written first in the word the select opens a given song at,
+0x18acd79a8 for each side, which it reads right after that call; the check is the game's
+0x180893fa0, the one the music select runs for every bar). What the game then does with the song is its own: find its folder, open it, put the
+cursor on it, or open where it always does when the song isn't in the list it shows. Made for the
+program of data version 2026081900: each hook carries the game's bytes at its place, so on another
+program both are left out ("isn't the program this mod was made for" in `pc.log`) and the game is
+as it is. A fault in the script stops it (said in `pc.log` and on the window) and its hooks then do
+nothing: the game's own opening, nothing lost but the mod's help.
+
+What isn't changed: the CLASS mode (no song list), the demonstration in the attract, the game's own
+saving of the player's options and difficulty.
+
+## The 64-bit PC beatmania IIDX's way back to the attract (`games/iidx33/mods/back-to-attract`)
+
+Holding **1, 5 and 9** together on either 10-key (a player's own, beside the turntable, as the
+older-cabinet mode reads it, or HIRAKU's keypad keys) ends the credit being played and brings the game
+back to its title, ready for the next coin or card: for a cabinet left with a credit running, or a
+player who wants out. It ends the credit only through the game's own ways, so the players' sessions
+close as they always do:
+
+- **Inside a play mode** (STANDARD and the others: the music select, a folder open or not, its option
+  panels, a song being played, the stage result, the screens between stages): the mode ends as after
+  its last stage. The game shows its own card out (the players' information pages, "saved", GAME OVER)
+  and sends what it sends at any game over, the same calls in the same order: `pc.visit`, `pc.save`
+  (the credit's plays, the player's options and settings), `cardmng.inquire` (its update) for each
+  card, then the title. That takes as long as the game's card out (about 40 s on the test rig; START
+  doesn't shorten it). A song cut short is never sent (`music.reg` comes only at a stage's result,
+  which it doesn't reach) nor counted: the save lists only the stages the credit finished. For a
+  guest (no card) the game sends its guest play log, `pc.playend`, as at any guest's game over, and
+  no card calls. At a song's start the game takes no TEST: the mod waits for the moment it does, a
+  second or so.
+- **Before a play mode** (card entry and PIN, name entry, the mode select, the DJ VIP PASS screens,
+  the tutorial a new player or a guest is shown): the game's own forced card out, what it does when
+  the TEST switch is pressed in a credit: `pc.logout` for the card already read, the cards given
+  back, then the game's own PASELI abort step (its scene for a payment left half done). Nothing was
+  played, so nothing is saved; a guest's credit sends nothing more (the game's TEST press doesn't
+  send its `pc.playend` either). The game would then open its test menu; the mod sends it to the
+  title instead (the game's own step after a card out): within a second.
+- **Nothing** in the attract, the title, the test menu, the game's start-up checks or a card out
+  already running ("no credit being played: nothing done" in the run log); a second hold while the
+  credit is ending does nothing more.
+- **The setting** "Hold 1 + 5 + 9 this long" (the launcher, **Mods…**, the mod, **Settings…**): in
+  milliseconds, 1000 by default; 0 acts as soon as the three are down together. The keys must stay
+  down that long together; after acting, they must come up before they count again.
+- **The run log** says on which 10-key (1P, 2P) and where ("at the music select"), which way the
+  credit ended, and "back at the title" with the seconds it took. The 10-key is read for 1, 5 and 9
+  only: no other key, PIN digit or card number is kept or logged.
+
+How: four hooks with a game script. The 10-key is read where the game reads it (after each poll of its
+reader unit, the unit's key level: digits 1, 5 and 9 together). Every scene's update asks the game's
+own "TEST pressed?" test: once, the script answers yes, when the game itself takes TEST (its own flag
+for that), so the game's code for a TEST press in a credit runs. Inside a play mode the script then,
+at the top sequence's choice of what follows, takes back the forced card out the TEST asked for, so
+the game takes the case it takes after a mode's last stage: its card out, then the title. Before a
+play mode the forced card out runs as it is, and after it the top sequence is given the step it takes
+after a card out (the title), not its test menu. Nothing of the game's is copied or replaced: four
+`call`s or instructions hooked, two of them only read. Made for the program of data version
+2026081900: each hook carries the game's bytes at its place, so on another program all are left out
+("isn't the program this mod was made for" in `pc.log`) and the game is as it is. It goes with
+`older-cabinet`, `premium-start`, `keep-song-position` and `credits-at-start`.
+
+What isn't checked: a real cabinet's 10-key and reader, and a real network server (the test rig's
+server answered `logout` and `save`); two players in one credit with two cards (the rig reads one
+card).
+
 ## beatmania IIDX EMPRESS's timing panel (`games/iidx16/mods/timing-panel`)
 
 The first mod written from this page alone (2026-12-01), for the program of 2009072200 (the
@@ -2324,9 +2831,11 @@ so their memory and files are the game's own process's, not an emulated machine'
 - **Texts** (`[[text]]`) are looked for in the program file at the start and become patches.
 - **Patches** go to HIRAKU's DLL in the game (a list in the save folder, `mods-patches.txt`),
   which looks at each one as the program is loaded (before any of its code runs) and before each
-  picture, with the same rules: `original` there, `replace` goes in (read-only pages too: code,
-  constant text); `once`; no `original`, written every time (a cheat). The log (`mods: ... patch
-  at ... in place`) says when the game's process has put one in.
+  picture, with the same rules: `original` there (its carried bytes: `??` above), `replace` goes in
+  (read-only pages too: code, constant text); `once`; no `original`, written every time (a cheat).
+  The log (`mods: ... patch at ... in place`) says when the game's process has put one in. In
+  `mods-patches.txt` a byte not carried is `??` in ORIGINAL; a DLL older than this (0.17.0 and
+  before) can't read such a line and leaves that patch out ("couldn't be read: left out").
 - **`[[rate]]`** (the 32-bit PC games, 2026-10-27): the words it watches are the game's own, which
   HIRAKU's DLL copies out before each picture; while it is on, hiraku-pc lets the game draw `hz`
   pictures a second (its clock, its sound and the window's pacing go on without a jump; on a
@@ -2432,7 +2941,8 @@ so their memory and files are the game's own process's, not an emulated machine'
   register plus the address, each time (a bad address: the step does nothing, never a crash). A
   hook's `call` runs a function of the mod's game script (below, "Game scripts"). `when =
   "setting:NAME"` with `min`/`max` gates a hook on a setting's value (an action's `do = "hold"` holds
-  one at its max while a key is held). Not yet: the 64-bit PC pop'n. A program Wine moves takes the
+  one at its max while a key is held). The 64-bit PC games have them too (above, "Hooks and game scripts
+  on the 64-bit PC games"). A program Wine moves takes the
   mods' addresses with it: a DLL by its preferred base (below), an EXE marked DYNAMIC_BASE by the base
   in its file (Wine writes the new one into its header in memory; the games' EXEs aren't so marked).
 - **Patches whose bytes are a setting's** (2026-12-01): `[[patch]]` with `value = "setting:NAME"`
@@ -2465,6 +2975,38 @@ so their memory and files are the game's own process's, not an emulated machine'
   `hk.find(pattern [, from, to])` (a list of the places, as the mod writes addresses; it reads the
   program as it is then, with the hooks' jumps and the patches in it, where `[[find]]` reads it
   before any of them).
+- **Texts on the 64-bit PC games** (2026-12-05): `[[text]]` is looked for in the game's DLL file
+  (or `module`'s, in the game's `modules/`) as Windows lays it out, any size, `from` and `to` as
+  offsets in the module or addresses at its preferred base. One that fits its room (the string,
+  its zero, and the zero padding after it up to the next 8-byte boundary, but never over a place
+  something else points at) becomes a patch, put in once. A longer one is **moved**: the loader
+  puts it in a block of its own within 2 GB of the module, and points every reference there: the
+  8-byte pointers the module's relocation table names (a table of messages), and the code's
+  rip-relative operands (`lea rdx, [rip + text]`) at its first letter, found by decoding the
+  module's code. It is refused, the log saying why, when its references can't all be made out for
+  sure: none found, one into its middle, or code bytes that could address it when decoded from
+  another start; then `refs` lists the instructions using it (their addresses, as a disassembler
+  shows them), and the engine checks each one addresses it. The loader checks it all again in the
+  game's process before it moves anything (the string's bytes, each pointer, each operand) and
+  leaves a move out whole when one doesn't hold. hiraku-pc's log has one line a moved text
+  (`mods: ...: "..." at +0x... is moved (1 pointer, 2 code references found)`), `pc.log` the
+  block (`mods: N texts of game.dll moved to ...`). Code that reaches a string by an offset from
+  another (a table walked by index), or a copy the game made while its DLL was starting, still
+  sees the old text. There is no limit to the 64-bit games' patches and texts (the 32-bit ones
+  take 256).
+- **A fallback face for missing letters (`[[font]]`, the 64-bit PC games, 2026-12-05)**: a game
+  that draws its text a letter at a time through Windows' GDI (`GetGlyphOutlineW`, or
+  `GetGlyphOutlineA` with Shift-JIS codes) gets each letter its face lacks from the face the mod
+  names, at the game font's em size, with that face's advance, box and origin (the baseline is
+  shared), so the game lays it out as any other. "Lacks" is decided by HIRAKU the same way on Wine
+  and Windows (Wine would fill it from a face of its own; Windows draws the face's missing-glyph
+  box, or a blank as wide as the em): the face has no glyph for it (or only `.notdef`), or its
+  glyph has no ink and the letter isn't a space. A `[[font]]` with `for` is for that face of the
+  game's (`HK_PC64_FONT_LOG=1` lists the faces it makes), one without for every face; the first
+  mod's wins. `pc.log` says each rule (`fonts: letters ... lacks drawn from "..."`) and the first
+  letters taken (`fonts: U+00E9 isn't in "..." (18 px): ...`); a fallback face that isn't on the
+  PC is said and left out. Without a `[[font]]`, the game's GDI calls aren't touched. `rise`
+  moves the bitmap formats' origin only. Not yet: letters Shift-JIS can't encode on the narrow path.
 
 - **Addresses in a DLL game are the DLL's own, at its preferred base** (2026-11-22): the last
   32-bit PC pop'n's `popn22.dll` (0x10000000) and the 64-bit pop'n's `popn.dll` (0x180000000) don't

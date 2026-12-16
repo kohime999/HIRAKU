@@ -70,6 +70,7 @@ template <typename F> bool get(F &f, const char *name) {
 }
 
 bool g_on = false;
+bool g_refused_access = false;   // start()'s swap chain refused with E_ACCESSDENIED (refused_access())
 HWND g_hwnd = nullptr;
 ID3D11Device *g_dev = nullptr;
 ID3D11DeviceContext *g_ctx = nullptr;
@@ -412,6 +413,7 @@ void presenter() {
         q.jobs.pop_front();
         Slot &s = g_slot[j.slot];
         uint32_t id = 0;
+        int64_t present_late = 0;
         Shown st;
         const bool have = shown_locked(st);
         if (have && (q.seen.empty() || q.seen.back().id != st.id)) {
@@ -432,6 +434,7 @@ void presenter() {
             } else {
                 g_still_presents += g_still_since != 0;
                 id = last_present_locked();
+                present_late = late;
                 n_presents++, n_queued++;
                 g_queue_late_sum += late, g_queue_late_worst = std::max(g_queue_late_worst, late);
                 if (late > 1'000'000) n_queue_late++;
@@ -439,7 +442,7 @@ void presenter() {
         }
         s.waiting = false;
         if (q.went.size() >= 256) q.went.erase(q.went.begin());
-        q.went.push_back({j.ticket, id});
+        q.went.push_back({j.ticket, id, present_late});
         if (q.jobs.empty()) SetEvent(q.idle);
     }
     q.gone = true;
@@ -469,7 +472,8 @@ void stop_presenter() {
 
 }  // namespace
 
-bool start(void *hwnd, int w, int h, std::string &why) {
+bool start(void *hwnd, int w, int h, std::string &why, void *gl_hwnd) {
+    g_refused_access = false;
     if (getenv("HK_NO_DXGI")) {
         why = "HK_NO_DXGI is set";
         return false;
@@ -481,10 +485,13 @@ bool start(void *hwnd, int w, int h, std::string &why) {
     g_hwnd = (HWND)hwnd;
     ExtensionsFn extensions = nullptr;
     get(extensions, "wglGetExtensionsStringARB");
-    HDC dc = GetDC(g_hwnd);
+    // (asked of OpenGL's own window's device context: the swap chain's window may have no pixel
+    // format, OpenGL never having been set up on it)
+    const HWND gl_win = gl_hwnd ? (HWND)gl_hwnd : g_hwnd;
+    HDC dc = GetDC(gl_win);
     const char *ext = extensions ? extensions(dc) : nullptr;
     const bool interop = ext && strstr(ext, "WGL_NV_DX_interop2");
-    ReleaseDC(g_hwnd, dc);
+    ReleaseDC(gl_win, dc);
     if (!interop) {
         why = "the graphics driver can't share OpenGL's pictures with Direct3D (no WGL_NV_DX_interop2)";
         return false;
@@ -560,6 +567,7 @@ bool start(void *hwnd, int w, int h, std::string &why) {
                  hr == E_ACCESSDENIED ? ": the window is presented to some other way already" : "");
         stop();
         why = b;
+        g_refused_access = hr == E_ACCESSDENIED;
         return false;
     }
     // presents queued ahead of the screen: two at most (display pacing keeps it to one, present()
@@ -581,6 +589,33 @@ bool start(void *hwnd, int w, int h, std::string &why) {
     g_started_ns = (int64_t)prof::now_ns();
     g_queues = guarded && !getenv("HK_DXGI_NO_QUEUE");
     return true;
+}
+
+bool refused_access() { return g_refused_access; }
+
+bool gl_amd() {
+    decltype(&::glGetString) s = gl.GetString;
+    if (!s && !get(s, "glGetString")) return false;
+    auto has = [&](GLenum what, const char *word) {
+        const char *v = (const char *)s(what);
+        return v && strstr(v, word);
+    };
+    // (the vendor of AMD's own Windows driver is "ATI Technologies Inc."; its renderer "AMD Radeon ...")
+    return has(GL_VENDOR, "ATI Technologies") || has(GL_VENDOR, "AMD") || has(GL_RENDERER, "AMD") || has(GL_RENDERER, "Radeon");
+}
+
+bool amd_adapter() {
+    IDXGIFactory1 *f = nullptr;
+    if (FAILED(CreateDXGIFactory1(__uuidof(IDXGIFactory1), (void **)&f)) || !f) return false;
+    bool amd = false;
+    IDXGIAdapter1 *a = nullptr;
+    for (UINT i = 0; !amd && f->EnumAdapters1(i, &a) == S_OK; i++) {
+        DXGI_ADAPTER_DESC1 d{};
+        amd = a->GetDesc1(&d) == S_OK && d.VendorId == 0x1002 && !(d.Flags & DXGI_ADAPTER_FLAG_SOFTWARE);
+        release(a);
+    }
+    release(f);
+    return amd;
 }
 
 bool on() { return g_on; }

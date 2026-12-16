@@ -199,6 +199,26 @@ EA Service URL. For pop'n 9 on bemaniutils there is a patch for server owners' o
 Details: [EAMUSE3.md](EAMUSE3.md#running-it),
 [PLAY-NOTES.md](PLAY-NOTES.md#system-573-drummania-10th-mix-further-than-mame)
 
+## One game on another server
+
+One game can call a server of its own while every other game keeps the one in **Settings >
+e-AMUSEMENT**. Select the game, then **Game > e-AMUSEMENT server…** (or right-click it):
+
+- **As in Settings:** the usual; nothing is kept for the game.
+- **The server inside HIRAKU:** this game stays on HIRAKU's own server, even when Settings names
+  another.
+- **Another server:** its address (`host:port` or `http://host:port/path`, as in Settings), and,
+  if that server wants them, the cabinet's PCBID it knows and a `hiraku-eamuse` key. Settings'
+  PCBID and key never go to this server, and this one's never go to Settings' server.
+
+The game's details then say it has its own e-AMUSEMENT server (the address shows only in that
+window). In a NET TAISEN room, a game that battles there still uses the room's server while you
+are in the room. A problem report (**Help > Report a problem…**) hides these servers' names, as it
+hides Settings' one.
+
+The PC games reach the other server at its address and port; a path after them is not passed on
+yet, and the server must speak plain HTTP.
+
 ## NET TAISEN
 
 Battles between cabinets, three players to a match, CPUs in the empty seats. In pop'n music 12
@@ -221,6 +241,14 @@ Battles between cabinets, three players to a match, CPUs in the empty seats. In 
   for more (up to 4). A pop'n 13 that has heard another cabinet asks nationwide (全国対戦) or
   in-shop (店内対戦); left to its timer it takes nationwide.
 - **After a battle** each player's class, badge, last battle and the rest are kept for the next.
+- **Song levels:** a NET TAISEN player's class is a room, and the room caps the songs' level (the
+  bottom room: 17; pop'n 12: 15). By default the games keep their own ladder: ROOM SELECT at your
+  first NET credit, then up by winning. A server's owner can open the levels for a game with its
+  setting `net_room`: `hiraku-eamuse --set popn15 net_room 7` puts every player in room 7 or higher
+  from the first credit (songs up to level 40), `9` opens every level, `0` (or `""`) is the ladder
+  again; the same in the e-AMUSEMENT pages' settings (**File > Open the e-AMUSEMENT pages**).
+  Winning still promotes you above it.
+  [Details](EAMUSE3.md#the-rooms-and-the-songs-levels-popn-music-1218)
 
 Details: [EAMUSE3.md](EAMUSE3.md#net-taisen-popn-music-1214),
 [pop'n 15](EAMUSE3.md#popn-music-15-a-pc-game), [16–18](EAMUSE3.md#popn-music-16-17-18-pc-games),
@@ -231,6 +259,9 @@ Details: [EAMUSE3.md](EAMUSE3.md#net-taisen-popn-music-1214),
 Two or three players on different PCs battle without a command line: one launcher hosts a room,
 the others join it with its code. **File > NET TAISEN room…** (or the room's word in the status
 bar, once in one).
+
+A first evening, step by step, with what Windows and the router need and what to check when it
+doesn't work: [ROOMS.md](ROOMS.md).
 
 **Host a room.** Choose the address that goes in the code: this PC's on its network (listed), or,
 for play over the internet, your public address or a host name that leads to it. Then **Open the

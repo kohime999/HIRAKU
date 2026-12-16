@@ -78,6 +78,7 @@
 #include "config.h"
 #include "controlsdialog.h"
 #include "dipsdialog.h"
+#include "gameserverdialog.h"
 #include "eemall.h"
 #include "gamecards.h"
 #include "language.h"
@@ -85,6 +86,7 @@
 #include "modsdialog.h"
 #include "music.h"
 #include "picturedialog.h"
+#include "pythonbox.h"
 #include "unlocksdialog.h"
 #include "webpages.h"
 #include "room.h"
@@ -227,6 +229,7 @@ bool lightsFileUsed(const QString &path) {
 static bool installCassette(const Game &g);
 static bool installCd(const Game &g);
 static bool hasNetworkUnit(const Game &g);
+static bool hasEamuse(const Game &g);
 static bool unitInstalled(const Game &g);
 static QString unitState(const Game &g);
 static QString nvramSeed(const Game &g);
@@ -240,7 +243,7 @@ static QString mainTitle() {
     const bool mix = cfg::settings().value("ui/pc64").toBool();
     QGuiApplication::setApplicationDisplayName(mix ? "HIRAKU ~completeMIX~" : "HIRAKU");
     if (mix) return "HIRAKU ~completeMIX~";
-    return upd::currentVersion().isEmpty() ? QString("HIRAKU") : "HIRAKU " + upd::currentVersion();
+    return upd::currentVersion().isEmpty() ? QString("HIRAKU") : "HIRAKU " + upd::versionText(upd::currentVersion());
 }
 
 MainWindow::MainWindow() : m_eemall(new EemallWatch(this)) {
@@ -307,8 +310,16 @@ MainWindow::MainWindow() : m_eemall(new EemallWatch(this)) {
     m_settingsAct = settings;
     connect(settings, &QAction::triggered, this, [this] {
         SettingsDialog d(this);
+        const QString channel = upd::channel();
         if (d.exec() == QDialog::Accepted) {
             refresh();
+            // beta versions turned on or off: what is offered asked again at once (nothing offered
+            // meanwhile: a beta must not stay on offer once they are turned off)
+            if (upd::channel() != channel && upd::available() && !m_updateBegun) {
+                m_release = {};
+                m_updateBar->hide();
+                checkForUpdate(false);
+            }
             m_music->settingsChanged();
             if (d.look() != theme::current() && d.look() < m_looks.size()) m_looks[d.look()]->trigger();   // (its Look page)
             // a new language: from the next start (language.h); offered now
@@ -449,6 +460,8 @@ MainWindow::MainWindow() : m_eemall(new EemallWatch(this)) {
     m_details->setOpenExternalLinks(false);
     connect(m_details, &QLabel::linkActivated, this, [this](const QString &link) {
         if (const Game *g = selected(); g && link == "hash-big") checkFiles(g->id, true);   // filesHtml's link
+        if (link == "docs-python2")   // a Konami Python 2 game not added yet: how to add it (as Help's docs links)
+            QDesktopServices::openUrl(QUrl::fromLocalFile(cfg::rootDir() + "/docs/PYTHON.md"));
         // the ee'MALL station's (eemall.h): its shop made again, card 0's page, its settings, Settings' card 0
         if (link == "eemall-shop") makeShop(true);
         if (link == "eemall-card") webpages::open(this, "admin/cards?card=" + eemall::cardNumber(EemallWatch::card0()));
@@ -734,7 +747,11 @@ MainWindow::MainWindow() : m_eemall(new EemallWatch(this)) {
         if (m_filesGame.isEmpty()) return;   // stopped for another game's (checkFiles)
         const QJsonObject o = QJsonDocument::fromJson(m_files.readAllStandardOutput()).object();
         if (st == QProcess::NormalExit && code == 0 && !o.isEmpty()) m_fileLists[m_filesGame] = o;
-        else m_fileLists[m_filesGame] = QJsonObject{{"error", QString::fromUtf8(m_files.readAllStandardError()).trimmed()}};
+        else if (const QString e = QString::fromUtf8(m_files.readAllStandardError()).trimmed(); pystart::failedToStart(e)) {
+            log(e + "\n");   // (Python's own text: in the log, the plain words in the details)
+            m_fileLists[m_filesGame] = QJsonObject{{"error", pystart::shortText()}};
+        } else
+            m_fileLists[m_filesGame] = QJsonObject{{"error", e}};
         const QString id = m_filesGame;
         m_filesGame.clear();
         if (const Game *g = selected(); g && g->id == id) showDetails();
@@ -746,6 +763,7 @@ MainWindow::MainWindow() : m_eemall(new EemallWatch(this)) {
     m_shop.setProcessChannelMode(QProcess::MergedChannels);
     connect(&m_shop, &QProcess::finished, this, [this] {
         const QString said = QString::fromUtf8(m_shop.readAll()).replace("eemall_catalogue: ", "").trimmed();
+        if (pystart::failedToStart(said)) log("ee'MALL shop: " + pystart::shortText() + "\n");
         if (!said.isEmpty()) log("ee'MALL shop: " + said + "\n");
         m_eemall->refresh();   // (the station's panel: the shop as it is now)
         showDetails();
@@ -787,6 +805,11 @@ MainWindow::MainWindow() : m_eemall(new EemallWatch(this)) {
         if (!ok && !kept.isEmpty()) msg = tr("Kept: %1").arg(kept.join("\n")) + "\n\n" + msg;
         if (!errors.isEmpty()) msg += "\n\n" + errors.join("\n");
         log("\n--- " + (ok ? QString("added ") + added.join(", ") : QString("ingest failed")) + " ---\n");
+        if (!ok && added.isEmpty() && pystart::failedToStart(m_ingestOutput)) {
+            pystart::showBox(this, cfg::python(), m_ingestOutput.trimmed());   // (Python itself, not the files)
+            startIngest();
+            return;
+        }
         if (ok) QMessageBox::information(this, "HIRAKU", msg);
         else QMessageBox::warning(this, "HIRAKU", msg);
         // the ee'MALL station added, or pop'n 12 or 13 with it there: what it has now (the shop the
@@ -1196,6 +1219,7 @@ static QString statusOf(const Game &g, bool *notable) {
     else if (firstBoot(g)) notes << MainWindow::tr("First boot"), *notable = true;
     if (const int n = cfg::modsOn(g.id).size()) notes << language::trn("MainWindow", "%n mod", "%n mods", n);
     if (!cfg::settings().value("gameArgs/" + g.id).toString().isEmpty()) notes << MainWindow::tr("own arguments");
+    if (const QString ea = GameServerDialog::note(g.id); !ea.isEmpty()) notes << ea;   // (never its address)
     if (cfg::settings().contains("dips/" + g.id)) notes << MainWindow::tr("DIP switches set");
     if (unitState(g) == "on") notes << MainWindow::tr("e-AMUSEMENT unit");
     if (g.loader == "pc64" && cfg::settings().value("singleScreen/" + g.id).toBool()) notes << MainWindow::tr("one 4:3 screen");
@@ -1385,7 +1409,10 @@ void MainWindow::showDetails() {
         QString how = g->howTo().toHtmlEscaped();
         int pre = how.indexOf("\n\n", how.indexOf("\n\n") + 2);   // the commands, after the second paragraph break
         h += "<p>" + how.left(pre).replace("\n\n", "</p><p>") + "</p>";
-        if (pre >= 0) h += "<pre>" + how.mid(pre + 2) + "</pre>";   // (a not-installed text has none)
+        if (pre >= 0) h += "<pre>" + how.mid(pre + 2) + "</pre>";   // (a not-installed text has none, but Python 2's .py2)
+        if (g->python2 && g->status == Game::NotInstalled)   // the whole explanation, in the docs packaged with HIRAKU
+            // TR: keep the link (<a href='docs-python2'>...</a>) as it is, its words translated
+            h += tr("<p><a href='docs-python2'>How to add it, and how to make the .py2 file</a> <small>(docs/PYTHON.md)</small></p>");
     } else {
         bool fresh = !QFileInfo::exists(cfg::nvramDir(g->id));
         // Keyboardmania, ParaParaParadise: not set up until test mode has written the sound flash
@@ -1431,6 +1458,7 @@ void MainWindow::showDetails() {
             h += tr("<p><b>DIP switches:</b> %1 (Game &gt; DIP switches…)</p>").arg(dips.toHtmlEscaped());
         if (const QString own = cfg::settings().value("gameArgs/" + g->id).toString(); !own.isEmpty())
             h += tr("<p>Its own arguments: <tt>%1</tt> (Game &gt; Arguments…)</p>").arg(own.toHtmlEscaped());
+        if (hasEamuse(*g)) h += GameServerDialog::summary(g->id);   // its own server, if it has one (never its address)
         // TR: %1 is the picture mode: "CRT full (crt-royale)", "sharp pixels"
         h += (own ? tr("<p>Picture: %1, with its own settings</p>") : tr("<p>Picture: %1</p>"))
                  .arg(m == "full"    ? tr("CRT full (crt-royale)")
@@ -1509,6 +1537,9 @@ static QString unitState(const Game &g) {
     const QString v = cfg::settings().value("npu/" + g.id).toString();
     return v == "install" || (v == "on" && unitInstalled(g)) ? v : QString();
 }
+// Whether a game calls an e-AMUSEMENT server, as arguments() gives one: the Python and PC cores',
+// and a System 573 game with a network unit
+static bool hasEamuse(const Game &g) { return g.core == "python" || g.core == "pc" || hasNetworkUnit(g); }
 
 // The sound's way out (Settings > Audio), for a game or the game menu
 static void audioArguments(QStringList &a) {
@@ -1610,9 +1641,11 @@ QStringList MainWindow::arguments(const Game &g) const {
     // software one (PLAN.md section 23)
     if (g.core == "python") a << "--renderer" << s.value("video/pythonRenderer", "vk").toString();
     if (g.core == "python" || g.core == "pc") {   // e-AMUSEMENT, as spice2x's options (runtime/shell/eaoptions.h, docs/EAMUSE3.md)
-        // the server: a NET TAISEN room's for a game that battles there, else Settings' (room.h)
-        a << room::serverArguments(s, Room::instance().session(), room::battles(g.netBattle));
-        if (QString p = s.value("eamuse/pcbid").toString(); !p.isEmpty()) a << "-p" << p;
+        // the server: a NET TAISEN room's for a game that battles there, else the game's own (Game >
+        // e-AMUSEMENT server…), else Settings' (room::serverFor), with the PCBID set for it
+        const room::Server server = room::serverFor(s, g.id, Room::instance().session(), room::battles(g.netBattle));
+        a << server.arguments();
+        if (!server.pcbid.isEmpty()) a << "-p" << server.pcbid;
         for (int n = 0; n < 2; n++)
             if (QString c = s.value(QString("eamuse/card%1").arg(n)).toString(); !c.isEmpty()) a << QString("-card%1").arg(n) << c;
         if (QString ac = s.value("eamuse/autocard", "off").toString(); ac != "off") a << "-autocard" << ac;
@@ -1644,14 +1677,15 @@ QStringList MainWindow::arguments(const Game &g) const {
     if (installCassette(g)) a << "--cassette" << "install";
     if (installCd(g)) a << "--cd" << "install";
     // the network unit (Game menu): its data installed from its CD, or fitted, with the e-AMUSEMENT
-    // server set in Settings (else the one in the core, offline)
+    // server the game's own or Settings' (room::serverFor; none: the one in the core, offline)
     if (unitState(g) == "install") a << "--cd" << "hdd";
     else if (unitState(g) == "on") {
         a << "--npu";
-        if (QString url = s.value("eamuse/url", s.value("eamuse/server")).toString().trimmed(); !url.isEmpty()) {
-            a << "--eamuse" << (url.contains("://") ? url : "http://" + url + "/");
-            // the cabinet's own PCBID for that server (Settings > e-AMUSEMENT), as the other games get it
-            if (QString p = s.value("eamuse/pcbid").toString(); !p.isEmpty()) a << "-p" << p;
+        const room::Server server = room::serverFor(s, g.id, Room::instance().session(), room::battles(g.netBattle));
+        if (!server.url.isEmpty()) {
+            a << "--eamuse" << (server.url.contains("://") ? server.url : "http://" + server.url + "/");
+            // the cabinet's own PCBID for that server, as the other games get it
+            if (!server.pcbid.isEmpty()) a << "-p" << server.pcbid;
         }
     }
     a << DipsDialog::arguments(g.id);            // the board's DIP switches (Game > DIP switches)
@@ -1730,6 +1764,8 @@ QString MainWindow::roomHtml(const Game &g) const {
     const room::Session &s = Room::instance().session();
     if (s.mode == room::Session::None || g.core.isEmpty()) return {};
     if (!room::battles(g.netBattle)) {
+        if ((g.core == "python" || g.core == "pc") && room::gameServer(cfg::settings(), g.id).use != room::GameServer::AsSettings)
+            return tr("<p><b>NET TAISEN room:</b> this game doesn't battle in rooms; it keeps its own e-AMUSEMENT server.</p>");
         if (g.core == "python" || g.core == "pc")
             return tr("<p><b>NET TAISEN room:</b> this game doesn't battle in rooms; it keeps Settings' e-AMUSEMENT server.</p>");
         return {};
@@ -1967,8 +2003,9 @@ void MainWindow::play(const QString &id) {
         env.insert("HK_LANG", language::current());   // its language (runtime/lang/lang.h)
         // a server's key (Settings > e-AMUSEMENT): this way and not as -eakey, so that it is in no
         // command line and no run's log (runtime/shell/eaoptions.h)
-        // (in a NET TAISEN room, the room's key for a game that battles there: room.h)
-        if (const QString key = room::serverKey(cfg::settings(), Room::instance().session(), room::battles(g->netBattle)); !key.isEmpty())
+        // (in a NET TAISEN room, the room's key for a game that battles there; a game's own server's
+        // key, Game > e-AMUSEMENT server…: room::serverFor)
+        if (const QString key = room::serverFor(cfg::settings(), g->id, Room::instance().session(), room::battles(g->netBattle)).key; !key.isEmpty())
             env.insert("HK_EA_KEY", key);
         boxLook(env);
         // the mods' scripts' font, where a mod on asks for it (requires "fonts": launcher/scriptfont.h)
@@ -2491,6 +2528,13 @@ void MainWindow::fillGameMenu(QMenu *menu, const Game &g) {
     });
     reset->setEnabled(QFileInfo::exists(nv));
     menu->addSeparator();
+    if (hasEamuse(g)) {   // its own server, or Settings' (launcher/gameserverdialog.h, room::serverFor)
+        const bool rooms = room::battles(g.netBattle), unit = hasNetworkUnit(g);
+        menu->addAction(theme::icon(mdi::web), tr("e-AMUSEMENT server…"), this, [this, id, title, rooms, unit] {
+            GameServerDialog d(id, title, rooms, unit, this);
+            if (d.exec() == QDialog::Accepted) gameChanged();
+        })->setToolTip(tr("This game on another e-AMUSEMENT server than Settings', or on the server inside HIRAKU"));
+    }
     menu->addAction(tr("Arguments for %1…").arg(title), this, [this, id, title] {
         bool ok = false;
         const QString now = cfg::settings().value("gameArgs/" + id).toString();
@@ -2649,6 +2693,12 @@ void MainWindow::startIngest() {
         QMessageBox::warning(this, "HIRAKU", tr("Adding games runs tools/ingest.py, which needs Python 3 (python.org)."));
         return;
     }
+    // the interpreter itself not starting (its folder incomplete): what to do, before any file is touched
+    if (const QString failed = pystart::problem(py); !failed.isEmpty()) {
+        log(failed + "\n");
+        pystart::showBox(this, py, failed);
+        return;
+    }
     // --copy-chd: the CHDs of the games that read them in place go into dumps/<game>/ as they are
     // (a hard link where it can be), not extracted: no chdman needed, nothing doubled in size
     m_ingest.start(py[0], py.mid(1) + QStringList{script, "--copy-chd"} + paths);
@@ -2660,18 +2710,23 @@ void MainWindow::checkForUpdate(bool asked) {
         m_check = new UpdateCheck(this);
         connect(m_check, &UpdateCheck::done, this, [this](bool ok, const QJsonObject &rel, const QString &error) {
             if (!ok) {
-                if (m_checkAsked) QMessageBox::warning(this, "HIRAKU", tr("Could not look for a new version:\n%1").arg(error));
+                if (m_checkAsked && pystart::failedToStart(error)) pystart::showBox(this, cfg::python(), error);
+                else if (m_checkAsked) QMessageBox::warning(this, "HIRAKU", tr("Could not look for a new version:\n%1").arg(error));
                 return;
             }
             if (!rel["newer"].toBool()) {
                 if (m_checkAsked)
-                    QMessageBox::information(this, "HIRAKU", tr("This is the latest version (%1).").arg(upd::currentVersion()));
+                    QMessageBox::information(this, "HIRAKU", tr("This is the latest version (%1).").arg(upd::versionText(upd::currentVersion())));
                 return;
             }
             m_release = rel;
-            // TR: %1 is the new release's name ("HIRAKU 0.15.0"), %2 this version
-            m_updateText->setText(tr("<b>%1</b> is out (this is %2).")
-                                      .arg(rel["name"].toString().toHtmlEscaped(), upd::currentVersion().toHtmlEscaped()));
+            const QString name = upd::releaseName(rel).toHtmlEscaped(), here = upd::versionText(upd::currentVersion()).toHtmlEscaped();
+            if (upd::isBeta(rel))
+                // TR: a beta version (Settings > Get beta versions): %1 is its name ("HIRAKU 1.1.0 beta 2"), %2 this version
+                m_updateText->setText(tr("<b>%1</b> is available (this is %2).").arg(name, here));
+            else
+                // TR: %1 is the new release's name ("HIRAKU 0.15.0"), %2 this version
+                m_updateText->setText(tr("<b>%1</b> is out (this is %2).").arg(name, here));
             m_updateBar->show();
             if (m_checkAsked) offerUpdate();
         });

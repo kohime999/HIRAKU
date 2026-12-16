@@ -116,6 +116,8 @@ if(WIN32 AND TARGET hiraku_host)
   # ... the frames' own pictures presented by the game's thread (HK_DXGI_QUEUE_OWN=0), and the
   # cabinet's tight case: a frame's work, a refresh and its pictures' drawing more than a frame
   add_test(NAME swapchain_own COMMAND test_swapchain own)
+  add_test(NAME swapchain_refused COMMAND test_swapchain refused)   # (the refusal an AMD driver's setting brings, told apart)
+  add_test(NAME swapchain_adapter COMMAND test_swapchain adapter)   # (an AMD card found among DXGI's adapters, or not)
   add_test(NAME swapchain_tight COMMAND test_swapchain tight 120 5.0 900)
   # ... and a display that holds some of the game's thread's presents: the bursts after them late, and
   # the log's account of each (host/breaks.h) naming the present as what made them late
@@ -186,6 +188,12 @@ add_executable(test_st224 spu/test_st224.cpp ${CMAKE_SOURCE_DIR}/runtime/spu/st2
 target_include_directories(test_st224 PRIVATE ${CMAKE_SOURCE_DIR}/runtime)
 add_test(NAME spu_st224 COMMAND test_st224)
 
+# The RF5C400's voices rendered in two parts (runtime/dev/rf5c400.h render_split: the sound's per-part
+# volume, hk.volume(db, "music"/"se")): the parts summed are the plain render, one voice state
+add_executable(test_rf5c400_split spu/test_rf5c400_split.cpp ${CMAKE_SOURCE_DIR}/runtime/dev/rf5c400.cpp)
+target_include_directories(test_rf5c400_split PRIVATE ${CMAKE_SOURCE_DIR}/runtime)
+add_test(NAME spu_rf5c400_split COMMAND test_rf5c400_split)
+
 # The Twinkle SPU board's interrupt acknowledges (runtime/twinkle/spuctrl.h): a control register
 # write that takes two enables down acknowledges both (issue 19: "E730:HDD READ ERROR")
 add_executable(test_spuctrl twinkle/test_spuctrl.cpp)
@@ -198,6 +206,16 @@ add_test(NAME twinkle_spu_ctrl COMMAND test_spuctrl)
 add_executable(test_m65851 twinkle/test_m65851.cpp ${CMAKE_SOURCE_DIR}/runtime/twinkle/m65851.cpp)
 target_include_directories(test_m65851 PRIVATE ${CMAKE_SOURCE_DIR}/runtime)
 add_test(NAME twinkle_m65851 COMMAND test_m65851)
+
+# The DirectSound effects' sound as the 64-bit PC games' loader makes it (runtime/pc64/fxdsp.h): the
+# I3DL2 reverb's tail as long as DecayTime says, silence for silence, full scale without NaN, the dry
+# sound untouched at the lowest level and undelayed, the echo and EQ as Windows' own, every preset
+add_executable(test_fxdsp pc/test_fxdsp.c ${CMAKE_SOURCE_DIR}/runtime/pc64/fxdsp.c)
+target_include_directories(test_fxdsp PRIVATE ${CMAKE_SOURCE_DIR}/runtime/pc64)
+if(UNIX)
+  target_link_libraries(test_fxdsp PRIVATE m)
+endif()
+add_test(NAME pc_fxdsp COMMAND test_fxdsp)
 
 # The C33 cabinet's small display (runtime/pc/c33video.h: ee'MALL's video board) drawn from a
 # made-up board: tiles, palette rows, the bank, a hidden layer, a layer over another, the blank bit
@@ -217,6 +235,21 @@ add_test(NAME pc_imagebase COMMAND test_imagebase)
 add_executable(test_x86dec pc/test_x86dec.c ${CMAKE_SOURCE_DIR}/runtime/pc/x86dec.c ${CMAKE_SOURCE_DIR}/runtime/pc/hookplace.c)
 target_include_directories(test_x86dec PRIVATE ${CMAKE_SOURCE_DIR}/runtime/pc)
 add_test(NAME pc_x86dec COMMAND test_x86dec)
+# ... the same in 64-bit code (the 64-bit loader's hooks: runtime/pc64/hooks.c): rip-relative operands
+# re-pointed, a call last pushing its 8-byte return address, the refusals, a function start inside
+add_executable(test_hookplace64 pc/test_hookplace64.c ${CMAKE_SOURCE_DIR}/runtime/pc/x86dec.c ${CMAKE_SOURCE_DIR}/runtime/pc/hookplace.c)
+target_include_directories(test_hookplace64 PRIVATE ${CMAKE_SOURCE_DIR}/runtime/pc)
+add_test(NAME pc_hookplace64 COMMAND test_hookplace64)
+# The mods' kept store (runtime/pc/modstore.h: hk.store_get/hk.store_set): its limits, its file's text,
+# the safe write and the read after a write stopped halfway
+add_executable(test_modstore pc/test_modstore.c ${CMAKE_SOURCE_DIR}/runtime/pc/modstore.c)
+target_include_directories(test_modstore PRIVATE ${CMAKE_SOURCE_DIR}/runtime/pc)
+add_test(NAME pc_modstore COMMAND test_modstore ${CMAKE_CURRENT_BINARY_DIR})
+# The 64-bit loader's [[text]]s planned in a made-up module (runtime/pc/textplan.h): in place, moved
+# with their pointers and rip-relative operands, refused when a reference can't be made out
+add_executable(test_textplan pc/test_textplan.cpp ${CMAKE_SOURCE_DIR}/runtime/pc/textplan.cpp ${CMAKE_SOURCE_DIR}/runtime/pc/x86dec.c)
+target_include_directories(test_textplan PRIVATE ${CMAKE_SOURCE_DIR}/runtime ${CMAKE_SOURCE_DIR}/runtime/pc)
+add_test(NAME pc_textplan COMMAND test_textplan)
 
 # The libraries a PC game's DLL needs that Windows can't find, and what installs them
 # (runtime/pc/dllcheck.h: the 64-bit and 32-bit loaders' "Windows can't find" line), on made-up PE files
@@ -228,10 +261,18 @@ add_test(NAME pc_dllcheck COMMAND test_dllcheck)
 add_executable(test_wintitle pc/test_wintitle.c)
 target_include_directories(test_wintitle PRIVATE ${CMAKE_SOURCE_DIR}/runtime/pc64)
 add_test(NAME pc_wintitle COMMAND test_wintitle)
+# The 16-segment ticker's text out of the older cabinet's board outputs (runtime/pc64/ticker.h)
+add_executable(test_ticker pc/test_ticker.c)
+target_include_directories(test_ticker PRIVATE ${CMAKE_SOURCE_DIR}/runtime/pc64)
+add_test(NAME pc_ticker COMMAND test_ticker)
 # ... and where the sub screen's window goes on one monitor, beside HIRAKU's window (runtime/pc64/winplace.h)
 add_executable(test_winplace pc/test_winplace.c)
 target_include_directories(test_winplace PRIVATE ${CMAKE_SOURCE_DIR}/runtime/pc64)
 add_test(NAME pc_winplace COMMAND test_winplace)
+# ... and its wait for the go measured on hiraku-pc's clock, one clock or two apart (runtime/pc64/gowait.h)
+add_executable(test_gowait pc/test_gowait.c)
+target_include_directories(test_gowait PRIVATE ${CMAKE_SOURCE_DIR}/runtime/pc64)
+add_test(NAME pc_gowait COMMAND test_gowait)
 
 # The picture's shader engine: FrameCount, frame history, feedback (needs a display and OpenGL
 # 3.3; skipped without them)
@@ -375,8 +416,11 @@ if(Python3_Interpreter_FOUND AND NOT WIN32)
   add_test(NAME eamuse_players_kept COMMAND Python3::Interpreter ${CMAKE_CURRENT_SOURCE_DIR}/eamuse/test_players_kept.py $<TARGET_FILE:hiraku-eamuse>)
   # ... pop'n 12-14's BEST folder: the plays counted, the 20 most played answered
   add_test(NAME eamuse_popn_best COMMAND Python3::Interpreter ${CMAKE_CURRENT_SOURCE_DIR}/eamuse/test_popn_best.py $<TARGET_FILE:hiraku-eamuse>)
+  # ... NET TAISEN's lowest room (net_room): pop'n 12-13's room_num, 14-18's records as answered
+  add_test(NAME eamuse_net_room COMMAND Python3::Interpreter ${CMAKE_CURRENT_SOURCE_DIR}/eamuse/test_net_room.py $<TARGET_FILE:hiraku-eamuse>)
   # ... several servers on one data folder, and the bounds on what a server keeps
   add_test(NAME eamuse_shared_folder COMMAND Python3::Interpreter ${CMAKE_CURRENT_SOURCE_DIR}/eamuse/test_shared_folder.py $<TARGET_FILE:hiraku-eamuse>)
+  add_test(NAME eamuse_felica COMMAND Python3::Interpreter ${CMAKE_CURRENT_SOURCE_DIR}/eamuse/test_felica.py $<TARGET_FILE:hiraku-eamuse>)
   add_test(NAME eamuse_iidx_records COMMAND Python3::Interpreter ${CMAKE_CURRENT_SOURCE_DIR}/eamuse/test_iidxrecords.py $<TARGET_FILE:hiraku-eamuse>)
   # ... the ee'MALL station's shop: tools/eemall_catalogue.py on a made-up table, the folder served, a purchase
   add_test(NAME eamuse_eemall_shop COMMAND Python3::Interpreter ${CMAKE_CURRENT_SOURCE_DIR}/eamuse/test_eemall_shop.py $<TARGET_FILE:hiraku-eamuse>)
@@ -549,6 +593,16 @@ if(TARGET hiraku-pc64 AND HK_WINE AND (NOT WIN32 OR CMAKE_CROSSCOMPILING))
   # ... and its readability check (runtime/pc64/readable.c), which never faults
   add_test(NAME pc_readable COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/pc/test_readable.sh ${CMAKE_SOURCE_DIR})
   set_tests_properties(pc_readable PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300)
+  # ... and its mods' longer [[text]]s moved (runtime/pc64/texts.c), and the fallback face for the
+  # letters a face lacks ([[font]], runtime/pc64/glyphs.c; a made-up face, Wine's Tahoma)
+  add_test(NAME pc64_texts_moved COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/pc/test_pc64texts.sh ${CMAKE_SOURCE_DIR})
+  set_tests_properties(pc64_texts_moved PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300)
+  add_test(NAME pc64_font_fallback COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/pc/test_glyphs.sh ${CMAKE_SOURCE_DIR})
+  set_tests_properties(pc64_font_fallback PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300)
+  # ... and its mods' hooks and game scripts (runtime/pc64/hooks.c, hiraku-lua64.dll) on a made-up DLL,
+  # run twice: the kept store carried from one run to the next
+  add_test(NAME pc64_hooks_run COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/pc/test_pc64hooks.sh ${CMAKE_SOURCE_DIR} ${CMAKE_BINARY_DIR})
+  set_tests_properties(pc64_hooks_run PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300)
 endif()
 if(TARGET hiraku-pc-selfgame AND TARGET hiraku-pc AND HK_WINE AND (NOT WIN32 OR CMAKE_CROSSCOMPILING))
   add_test(NAME pc_selfgame COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/pc/test_selfgame.sh ${CMAKE_BINARY_DIR})
@@ -611,6 +665,10 @@ add_executable(test_utf8_paths sys/test_utf8_paths.cpp)
 target_include_directories(test_utf8_paths PRIVATE ${CMAKE_SOURCE_DIR}/runtime)
 target_link_libraries(test_utf8_paths PRIVATE hiraku_sys)
 add_test(NAME utf8_paths COMMAND test_utf8_paths)
+# A release's number as shown (runtime/shell/version.h): "1.1.0-beta.2" reads "1.1.0 beta 2"
+add_executable(test_version_text sys/test_version_text.cpp)
+target_include_directories(test_version_text PRIVATE ${CMAKE_SOURCE_DIR}/runtime)
+add_test(NAME update_version_text COMMAND test_version_text)
 
 # The problem report's cleaner (launcher/cleaner.h): names, folders, cards and servers gone from a log
 if(Qt6_FOUND)
@@ -623,6 +681,12 @@ if(Qt6_FOUND)
   target_include_directories(test_runlogs PRIVATE ${CMAKE_SOURCE_DIR}/launcher)
   target_link_libraries(test_runlogs PRIVATE Qt6::Core)
   add_test(NAME launcher_run_logs COMMAND test_runlogs ${CMAKE_CURRENT_BINARY_DIR})
+  # the launcher's Python that can't start (launcher/pythonstart.h): Python's own words told from a
+  # tool's, an embeddable Python's standard library missing or a folder, the plain words, the short run
+  add_executable(test_pythonstart launcher/test_pythonstart.cpp)
+  target_include_directories(test_pythonstart PRIVATE ${CMAKE_SOURCE_DIR}/launcher ${CMAKE_SOURCE_DIR}/runtime)
+  target_link_libraries(test_pythonstart PRIVATE Qt6::Core)
+  add_test(NAME launcher_python_start COMMAND test_pythonstart ${CMAKE_CURRENT_BINARY_DIR})
   # the game menu's list and choice, the launcher's side (launcher/gamemenu.h)
   add_executable(test_gamemenu launcher/test_gamemenu.cpp)
   target_include_directories(test_gamemenu PRIVATE ${CMAKE_SOURCE_DIR}/launcher)
@@ -678,6 +742,15 @@ if(Qt6_FOUND)
     set(HK_TEST_ROOM_PORT 47391 CACHE STRING "test_room's first TCP port (it uses four from it)")
     add_test(NAME launcher_room COMMAND test_room $<TARGET_FILE:hiraku-eamuse> ${CMAKE_SOURCE_DIR}/games ${CMAKE_CURRENT_BINARY_DIR}/room ${HK_TEST_ROOM_PORT})
     set_tests_properties(launcher_room PROPERTIES TIMEOUT 120)
+  endif()
+  # one game's own e-AMUSEMENT server (launcher/room.h: GameServer, serverFor): what is stored, and
+  # which server, PCBID and key a game gets (a room's, its own, Settings')
+  if(TARGET Qt6::Network)
+    add_executable(test_gameserver launcher/test_gameserver.cpp ${CMAKE_SOURCE_DIR}/launcher/room.cpp ${CMAKE_SOURCE_DIR}/launcher/roomcode.cpp)
+    set_target_properties(test_gameserver PROPERTIES AUTOMOC ON)
+    target_include_directories(test_gameserver PRIVATE ${CMAKE_SOURCE_DIR}/launcher)
+    target_link_libraries(test_gameserver PRIVATE Qt6::Core Qt6::Network)
+    add_test(NAME launcher_game_server COMMAND test_gameserver ${CMAKE_CURRENT_BINARY_DIR}/gameserver)
   endif()
   # the games as cards (launcher/gamecards.h): their shelves, and a game picked there or in the list
   if(TARGET Qt6::Widgets)
@@ -740,6 +813,10 @@ add_test(NAME mods_text COMMAND test_find_text)
 add_executable(test_patch_order mods/test_patch_order.cpp)
 target_link_libraries(test_patch_order PRIVATE hiraku_shell)
 add_test(NAME mods_patch_order COMMAND test_patch_order)
+# ... and "??" in a [[patch]]'s original: bytes not carried, not compared, put back as found
+add_executable(test_patch_mask mods/test_patch_mask.cpp)
+target_link_libraries(test_patch_mask PRIVATE hiraku_shell)
+add_test(NAME mods_patch_mask COMMAND test_patch_mask)
 # ... and their files over a folder medium (the PC games' data): replaced, added, left out, the
 # first mod winning
 add_executable(test_mod_files mods/test_mod_files.cpp)
@@ -764,6 +841,10 @@ add_test(NAME mods_api COMMAND test_mod_api ${CMAKE_CURRENT_BINARY_DIR}/mod-api-
 add_executable(test_mod_pchooks mods/test_mod_pchooks.cpp ${CMAKE_SOURCE_DIR}/runtime/pc/hookplace.c ${CMAKE_SOURCE_DIR}/runtime/pc/x86dec.c)
 target_link_libraries(test_mod_pchooks PRIVATE hiraku_shell)
 add_test(NAME mods_pc_hooks COMMAND test_mod_pchooks ${CMAKE_CURRENT_BINARY_DIR}/mod-pchooks-test ${CMAKE_CURRENT_SOURCE_DIR}/mods/sample-game-script)
+# ... and the 64-bit PC games' (x64 registers, original required, no pop, the store)
+add_executable(test_mod_pc64hooks mods/test_mod_pc64hooks.cpp ${CMAKE_SOURCE_DIR}/runtime/pc/hookplace.c ${CMAKE_SOURCE_DIR}/runtime/pc/x86dec.c)
+target_link_libraries(test_mod_pc64hooks PRIVATE hiraku_shell)
+add_test(NAME mods_pc64_hooks COMMAND test_mod_pc64hooks ${CMAKE_CURRENT_BINARY_DIR}/mod-pc64hooks-test)
 # ... and mods' scripts (runtime/host/modscript.h), with the sample under tests/mods/sample-script
 # the mods' message feed (Twitch's lines, a made-up chat server on 127.0.0.1), text settings, overlay
 # areas, mods for every game, scripts' text in any language (host/messages.h, docs/MODS.md)
@@ -775,6 +856,18 @@ add_test(NAME mods_messages COMMAND test_mod_messages ${CMAKE_CURRENT_BINARY_DIR
 add_executable(test_mod_volume mods/test_mod_volume.cpp)
 target_link_libraries(test_mod_volume PRIVATE hiraku_shell)
 add_test(NAME mods_volume COMMAND test_mod_volume ${CMAKE_CURRENT_BINARY_DIR}/mod-volume-test ${CMAKE_SOURCE_DIR}/games/all/mods/song-volume)
+# ... and the parts of the game's sound (hk.volume(db, "music"/"se"), shell/mixlevel.h set_part), on cores with and without them
+add_executable(test_mod_volume_parts mods/test_mod_volume_parts.cpp)
+target_link_libraries(test_mod_volume_parts PRIVATE hiraku_shell)
+add_test(NAME mods_volume_parts COMMAND test_mod_volume_parts ${CMAKE_CURRENT_BINARY_DIR}/mod-volume-parts-test)
+# ... the game's controls pressed by a script (hk.press, hk.controls_read) and the credits-at-start mod
+add_executable(test_mod_press mods/test_mod_press.cpp)
+target_link_libraries(test_mod_press PRIVATE hiraku_shell)
+add_test(NAME mods_press COMMAND test_mod_press ${CMAKE_CURRENT_BINARY_DIR}/mod-press-test ${CMAKE_SOURCE_DIR}/games/all/mods/credits-at-start)
+# ... which scripts keep the picture's pixels on the CPU (host/gpupicture.h MODS): those drawing in the game layer only
+add_executable(test_mod_pixels mods/test_mod_pixels.cpp)
+target_link_libraries(test_mod_pixels PRIVATE hiraku_shell)
+add_test(NAME mods_pixels COMMAND test_mod_pixels ${CMAKE_CURRENT_BINARY_DIR}/mod-pixels-test ${CMAKE_SOURCE_DIR}/games/all/mods/credits-at-start)
 add_executable(test_mod_script mods/test_mod_script.cpp)
 target_link_libraries(test_mod_script PRIVATE hiraku_shell)
 add_test(NAME mods_script COMMAND test_mod_script ${CMAKE_CURRENT_BINARY_DIR}/mod-script-test ${CMAKE_CURRENT_SOURCE_DIR}/mods/sample-script)
@@ -801,7 +894,15 @@ add_test(NAME pc_owed_pictures COMMAND test_owed)
 if(Python3_Interpreter_FOUND AND Python3_VERSION VERSION_GREATER_EQUAL 3.11)
   add_test(NAME ingest_python_support COMMAND Python3::Interpreter ${CMAKE_CURRENT_SOURCE_DIR}/tools/test_ingest_python.py)
   # ... and one given by its MAME set or CHD: added from its .py2/.py1 beside them, or told what it needs
-  add_test(NAME ingest_python_set COMMAND Python3::Interpreter ${CMAKE_CURRENT_SOURCE_DIR}/tools/test_ingest_python_set.py)
+  # (its made-up hard disk CHDs read through the built libchdr_mini and hiraku-chdcat; a cross build's
+  # are Windows files this machine's Python can't use, so its cases reading a CHD are left out)
+  if(CMAKE_CROSSCOMPILING)
+    add_test(NAME ingest_python_set COMMAND Python3::Interpreter ${CMAKE_CURRENT_SOURCE_DIR}/tools/test_ingest_python_set.py --no-chd)
+  else()
+    add_test(NAME ingest_python_set COMMAND Python3::Interpreter ${CMAKE_CURRENT_SOURCE_DIR}/tools/test_ingest_python_set.py)
+    set_tests_properties(ingest_python_set PROPERTIES
+      ENVIRONMENT "HK_LIBCHDR=$<TARGET_FILE:chdr_mini>;HK_CHDCAT=$<TARGET_FILE:hiraku-chdcat>")
+  endif()
   # ... and a 64-bit PC game's program folder (contents/): told by its DLL and model
   add_test(NAME ingest_pc64 COMMAND Python3::Interpreter ${CMAKE_CURRENT_SOURCE_DIR}/tools/test_ingest_pc64.py)
   # ... and the ee'MALL station's drive (C33/JAx, its data the C33 folder), as its backup holds it
@@ -832,6 +933,8 @@ if(Python3_Interpreter_FOUND AND NOT CMAKE_CROSSCOMPILING)
 endif()
 if(Python3_Interpreter_FOUND AND NOT WIN32)
   add_test(NAME update_download COMMAND Python3::Interpreter ${CMAKE_CURRENT_SOURCE_DIR}/tools/test_update.py)
+  # ... check's channels: versions with betas in order, stable as ever, beta over the releases' list, no going back
+  add_test(NAME update_channels COMMAND Python3::Interpreter ${CMAKE_CURRENT_SOURCE_DIR}/tools/test_update_channels.py)
   # ... apply and recover: killed at any file, the folder is put right as the old version or the new, never a mix
   add_test(NAME update_apply COMMAND Python3::Interpreter ${CMAKE_CURRENT_SOURCE_DIR}/tools/test_update_apply.py $<TARGET_FILE:test_file_lock>)
 endif()
@@ -924,6 +1027,12 @@ add_test(NAME sys573_waiting_loops COMMAND test_idle_model)
 add_executable(test_psx_spans sys573/test_psx_spans.cpp)
 target_include_directories(test_psx_spans PRIVATE ${CMAKE_SOURCE_DIR}/runtime)
 add_test(NAME psx_spans COMMAND test_psx_spans)
+
+# The MDEC's output time (runtime/sys573/mdec_time.h): MAME's fixed time (--mame-mdec), and a
+# transfer's time by its macroblocks or blocks at a rate, every depth
+add_executable(test_mdec_time sys573/test_mdec_time.cpp)
+target_include_directories(test_mdec_time PRIVATE ${CMAKE_SOURCE_DIR}/runtime)
+add_test(NAME sys573_mdec_time COMMAND test_mdec_time)
 
 # The System 573's memory card reader and its PlayStation memory cards (runtime/sys573/memcard.h):
 # the card's protocol bit by bit, the reader's JVS commands and the cards' files. No game needed

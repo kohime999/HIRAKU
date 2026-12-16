@@ -85,7 +85,7 @@ std::string Server::answer_later(const Game &g, const Call &call, const Request 
         if (g.family == Family::iidx_pc_later)
             for (const char *mod : {"apsmanager", "sidmgr", "dlstatus", "eacoin", "ins"})
                 items += std::string("<item name=\"") + mod + "\" url=\"http://" + esc(host) + "/\"/>";
-        for (const std::string &mod : own_modules(g))   // the game's own modules (games.cpp: kept in one place)
+        for (const std::string &mod : own_modules(g, call.model))   // the game's own modules (games.cpp: kept in one place)
             items += "<item name=\"" + mod + "\" url=\"http://" + esc(host) + "/\"/>";
         return "<services expire=\"600\" status=\"0\">" + items + "</services>";
     }
@@ -130,6 +130,19 @@ std::string Server::answer_later(const Game &g, const Call &call, const Request 
     }
     if (m == "cardmng") {   // pop'n 13: a card has an id (written on it) and its player a ref id, in "cards"
         const std::string cardtype = attr(r.attrs, "cardtype");
+        // A FeliCa card is kept by the E00401... number made from its first ten digits (spice2x's
+        // -scardfix), the number HIRAKU's readers give the older games: one player whichever game the
+        // card is held to, and for the players kept before the 64-bit games were given it as read.
+        // Only a call that says the card is a FeliCa one (cardtype 2): the older cabinets' cards, the
+        // ee'MALL stations' among them, have numbers of their own that don't start E004 either
+        auto card_key = [&cardtype](const std::string &id) {
+            if (cardtype != "2" || id.size() != 16 || id.compare(0, 4, "E004") == 0) return id;
+            for (char c : id)
+                if (!isxdigit((unsigned char)c)) return id;
+            std::string key = "E00401" + id.substr(0, 10);
+            for (char &c : key) c = (char)toupper((unsigned char)c);
+            return key;
+        };
         std::vector<Record> cards = from_lines(store_->get(tables::cards, {}));
         auto add = [&](const std::string &id) {   // a new card and its player ("": the server keeps no more cards)
             if ((long)cards.size() >= store_->limit("cards", std::strtol(find_setting(nullptr, "limit-cards")->by_default, nullptr, 10))) {
@@ -160,7 +173,7 @@ std::string Server::answer_later(const Game &g, const Call &call, const Request 
         }
         if (f == "inquire") {   // cardtype cardid update: the card's ref id; newflag 1 when the server didn't
             // know it. pop'n 14 also wants binded (the card has its player, 0x17d51b0) and expired.
-            const std::string id = attr(r.attrs, "cardid");
+            const std::string id = card_key(attr(r.attrs, "cardid"));
             if (!safe_name(id)) return "<cardmng status=\"1\"/>";
             std::string ref = refid_of(id);
             const bool fresh = ref.empty();
@@ -174,8 +187,10 @@ std::string Server::answer_later(const Game &g, const Call &call, const Request 
                 if (fresh) return "<cardmng status=\"112\"/>";
                 bool binded = false;
                 for (const Record &pl : from_lines(store_->get(tables::iidx_players, {game}))) binded = binded || attr(pl, "rid") == ref;
-                // (LDJ with the pretend PASELI on, server_ldj.cpp: ecflag 1, the card may pay with it)
-                const bool paseli = g.family == Family::iidx_pc_later && setting_of(g, "paseli").rfind("1", 0) == 0;
+                // (LDJ with the pretend PASELI on, server_ldj.cpp: ecflag 1, the card may pay with it; paseli 2,
+                // the test that refuses each payment, the same)
+                const std::string ps = g.family == Family::iidx_pc_later ? setting_of(g, "paseli") : "";
+                const bool paseli = ps.rfind("1", 0) == 0 || ps.rfind("2", 0) == 0;
                 return "<cardmng status=\"0\" refid=\"" + ref + "\" binded=\"" + (binded ? "1" : "0") + "\" expired=\"0\" newflag=\"0\"" +
                        (paseli ? " ecflag=\"1\"" : "") + "/>";
             }
@@ -222,7 +237,7 @@ std::string Server::answer_later(const Game &g, const Call &call, const Request 
             return nullptr;
         };
         if (f == "getrefid") {   // cardtype cardid newflag passwd: a card made a player, with its PIN
-            const std::string id = attr(r.attrs, "cardid");
+            const std::string id = card_key(attr(r.attrs, "cardid"));
             if (!safe_name(id)) return "<cardmng status=\"1\"/>";
             std::string ref = refid_of(id);
             if (ref.empty()) ref = add(id);
@@ -342,8 +357,11 @@ std::string Server::answer_later(const Game &g, const Call &call, const Request 
     // server answers it (server_iidx.cpp's shop getname): this server's shop name and prefecture.
     // (getclosingtime's answer is not given: the game's handler rejected both shapes tried, so the
     // call gets the empty fallback; it only feeds an info box, not a start-up stop)
+    // The oldest of the three (modules IIDX32...) reads the closing time in getname's answer too
+    // (cls_opt hr mi: none); its "receiver returns failure" without them.
     if (g.family == Family::iidx_pc_later && f == "getname" && module_suffix(m) == "shop")
-        return "<" + m + " status=\"0\" opname=\"" + esc(shop_name()) + "\" pid=\"" + std::to_string(shop_pref()) + "\"/>";
+        return "<" + m + " status=\"0\" opname=\"" + esc(shop_name()) + "\" pid=\"" + std::to_string(shop_pref()) + "\"" +
+               (m.rfind("IIDX32", 0) == 0 ? " cls_opt=\"0\" hr=\"0\" mi=\"0\"" : "") + "/>";
     if (m == game) return answer_game(game, r);   // pop'n 11 on: <D11 type=.. method=..>
     return "";
 }
@@ -400,8 +418,22 @@ std::string Server::answer_game(const std::string &game, const Request &r) {
         if (game == "E13" || game == "F14") {
             flags += " net_event=\"" + std::to_string(std::strtol(setting_of(g, "net_event", game).c_str(), nullptr, 10)) + "\"";
         }
-        if (game == "E12" || game == "E13" || game == "F14") flags += " local_matching_enable=\"1\" matching_sec=\"30\"";
-        if (game == "E12" || game == "E13") flags += " room_num=\"0,0,0,0,0,0,0,0,0,0\"";
+        // matching_sec (games.cpp, 30 unless set): the NET TAISEN song select's countdown and the wait
+        // for opponents; a match runs on its first cabinet's
+        if (game == "E12" || game == "E13" || game == "F14")
+            flags += " local_matching_enable=\"1\" matching_sec=\"" +
+                     std::to_string(std::clamp(std::strtol(setting_of(g, "matching_sec", game).c_str(), nullptr, 10), 10L, 99L)) + "\"";
+        // room_num: each class's room (12 0x199310, 13 0x17ece50): the lobby's (1 << room) and the
+        // highest level its song select offers (12: 15 16 20 24 28 32 36 40 42 44, 13: 17 20 24 28
+        // 31 34 37 40 42, then every level; 12 0x19edc8, 13 0x17f2830). net_room (games.cpp), the
+        // lowest: class c plays in room max(c, net_room); 0 each class its own room, the game's
+        // ladder. (All 0, as before, held every player at 15 and 17)
+        if (game == "E12" || game == "E13") {
+            const long lowest = std::clamp(std::strtol(setting_of(g, "net_room", game).c_str(), nullptr, 10), 0L, 9L);
+            std::string rooms;
+            for (long c = 0; c < 10; c++) rooms += (c ? "," : "") + std::to_string(std::max(c, lowest));
+            flags += " room_num=\"" + rooms + "\"";
+        }
         return open + " phase=\"" + std::to_string(phase) + "\"" + flags + " message=\"" + esc(message()) + "\"/>";
     }
     if (type == "player") {   // mileage and 9 tickets per card (player_set sends them); course: 4 numbers
@@ -485,11 +517,42 @@ std::string Server::answer_playerdata(const std::string &game, const Request &r)
         std::stable_sort(plays.begin(), plays.end(), [&](const Record &x, const Record &y) { return num(x, "count") > num(y, "count"); });
         for (size_t i = 0; i < 20; i++) put16(BEST + 2 * i, i < plays.size() ? num(plays[i], "num") : 0xffff);
     };
+    // NET TAISEN's lowest room (games.cpp net_room), pop'n 14: the class (0xbe3) is the room, the
+    // highest level its song select offers (0x17ffd50: the table 0x19a34a8, 17 20 24 28 31 34 37
+    // 40 42, then every level). Its flags (0xbe0) count the first three NET credits played (bits
+    // 4, 5, 6; 0x17769e8); before the first, ROOM SELECT sets the class and where it started (0xbe5,
+    // 0x1788710). A lower class is put in that room, and a player who hasn't played NET TAISEN yet
+    // counts one credit, so the game skips ROOM SELECT. In the answer only: the credit's <netvs> is
+    // kept as always. (pop'n 12 and 13 take their rooms from game get's room_num)
+    auto net_room_floor = [&](std::string &sent) {
+        if (!p14 || sent.size() != RECORD) return;
+        const long lowest = std::clamp(std::strtol(setting_of(game_of(game), "net_room", game).c_str(), nullptr, 10), 0L, 9L);
+        if (lowest <= 0) return;
+        auto fill = [&](size_t at, size_t n, char v) { std::fill(sent.begin() + (long)at, sent.begin() + (long)(at + n), v); };
+        if (!(sent[0xbe0] & 0x70) && !sent[0xd66] && !sent[0xd67]) {
+            // never begun: the block as the game's record reset makes it (0x17e2c28: the skill 15,
+            // the four first jobs open (job_var 15; none, and JOB SELECT hangs), the ojama
+            // conditions 50, the ojama held); the ojama set left at none
+            sent[0xbdc] = (char)0x8c, sent[0xbdd] = 2, sent[0xbde] = 0, sent[0xbdf] = 9;
+            fill(0xbe1, 0xbfb - 0xbe1, 0), sent[0xbe4] = 0xf;
+            fill(0xbfb, 0xc79 - 0xbfb, 0), fill(0xc79, 0x33, '\x32');
+            fill(0xd24, 6, 0), fill(0xd2e, 0x1e, 0);
+            sent[0xd66] = 0xf, sent[0xd67] = 0, fill(0xd68, 9 * 4, 0);
+            fill(0xda8, 0x10, 0), sent[0xda8] = 0xe, sent[0xdac] = 0x1f, sent[0xdae] = 7;
+        }
+        sent[0xbe0] = (char)(sent[0xbe0] | 0x10);
+        if ((int8_t)sent[0xbe3] < lowest) {
+            sent[0xbe3] = (char)lowest;
+            if ((int8_t)sent[0xbe5] < lowest) sent[0xbe5] = (char)lowest;
+        }
+    };
     // pop'n 13 and 14: f_compress (0x17f83c0), the record compressed (lzss)
     auto with_record = [&] {
         put_best();
-        return p13 || p14 ? open + " f_compress=\"1\"><b>" + base64(lzss(rec)) + "</b></" + game + ">"
-                   : open + "><b>" + base64(rec) + "</b></" + game + ">";
+        std::string sent = rec;
+        net_room_floor(sent);
+        return p13 || p14 ? open + " f_compress=\"1\"><b>" + base64(lzss(sent)) + "</b></" + game + ">"
+                   : open + "><b>" + base64(sent) + "</b></" + game + ">";
     };
 
     // (a game asks new, or conv, only after get's 109: a card that has its player keeps it)

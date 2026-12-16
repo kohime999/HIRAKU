@@ -55,6 +55,10 @@ struct Patch {
     uint32_t address = 0;
     std::string module;   // the PC games' (a module of the program's, address an offset in it): not frame()'s
     std::vector<uint8_t> original, replace;
+    // empty: every byte of 'original' carried; else one a byte, 1 carried and 0 not (a `??`: not
+    // compared, and its byte, once the patch went in, the one read there: original's, kept)
+    std::vector<uint8_t> mask;
+    bool kept = false;   // (a mask's bytes read in as the patch went in: the original can go back)
     bool once = false, done = false, logged = false;
     bool under = false;   // left out: written every frame (no 'original') where a mod before it in the list patches
     bool while_rate = false;   // in place only while a [[rate]] is on; the original bytes otherwise
@@ -115,6 +119,8 @@ bool to_sjis(const std::string &utf8, std::vector<uint8_t> &out) {
     return true;
 #endif
 }
+
+std::vector<std::pair<size_t, FontFallback>> g_fonts;   // the mods' [[font]]s, by their mod's place in the list
 
 // [[rate]]: the machine's vsync at hz while a word of the game's memory changes from frame to
 // frame (pop'n music 14's song clock: the notes are drawn from it, so they move smoothly); hz 0:
@@ -858,9 +864,36 @@ bool load(const std::vector<std::string> &dirs, const std::string &game, const s
                         if (!std::isspace((unsigned char)c)) h += c;
                     if (h.size() % 2) fail(std::string("'") + k + "' has an odd number of hex digits");
                     for (size_t i = 0; i < h.size(); i += 2) {
+                        if (h[i] == '?' || h[i + 1] == '?')
+                            fail(std::string("'") + k + "' has a ?: only a [[patch]]'s 'original' leaves bytes out (\"??\")");
                         if (!std::isxdigit((unsigned char)h[i]) || !std::isxdigit((unsigned char)h[i + 1])) fail(std::string("'") + k + "' isn't hex");
                         b.push_back((uint8_t)std::stoul(h.substr(i, 2), nullptr, 16));
                     }
+                    return b;
+                };
+                // ... a [[patch]]'s 'original': "??" a byte not carried (not compared; mask 0 there, and
+                // the byte 0). mask empty when every byte is carried; with a "??", at least 4 carried
+                auto hex_masked = [&](const char *k, std::vector<uint8_t> &mask) {
+                    std::vector<uint8_t> b;
+                    std::string h;
+                    for (char c : str(k, true))
+                        if (!std::isspace((unsigned char)c)) h += c;
+                    if (h.size() % 2) fail(std::string("'") + k + "' has an odd number of hex digits");
+                    mask.clear();
+                    size_t carried = 0;
+                    for (size_t i = 0; i < h.size(); i += 2) {
+                        if (h[i] == '?' && h[i + 1] == '?') {
+                            b.push_back(0), mask.push_back(0);
+                            continue;
+                        }
+                        if (!std::isxdigit((unsigned char)h[i]) || !std::isxdigit((unsigned char)h[i + 1]))
+                            fail(std::string("'") + k + "' isn't hex (and \"??\" for a byte not carried)");
+                        b.push_back((uint8_t)std::stoul(h.substr(i, 2), nullptr, 16)), mask.push_back(1), carried++;
+                    }
+                    if (carried == b.size()) mask.clear();
+                    else if (carried < 4)
+                        fail(std::string("'") + k + "' carries " + std::to_string(carried) +
+                             " of its bytes: with \"??\" in it, at least 4 (the bytes that recognise its place)");
                     return b;
                 };
                 auto known = [&](std::initializer_list<const char *> keys) {
@@ -1028,8 +1061,16 @@ bool load(const std::vector<std::string> &dirs, const std::string &game, const s
                         h.ret = flag("return");
                         if (!h.ret) fail("'return' is true (or left out)");
                     }
+                    // the 64-bit PC games (x64 registers: runtime/pc64/hooks.c): no callee-popped arguments,
+                    // and every hook says the bytes it was made for (a 64-bit DLL's code is all there once
+                    // loaded: a hook whose bytes aren't there is another program's, left out)
+                    const std::vector<std::string> all_regs = core().mod_registers();
+                    const bool x64 = std::find(all_regs.begin(), all_regs.end(), "rax") != all_regs.end();
+                    if (x64 && core().mod_hooks_elsewhere() && !t.values.count("original"))
+                        fail("a hook in a 64-bit game has its 'original': the bytes at 'at' it was made for (hex), as a disassembler shows them");
                     if (t.values.count("pop")) {
                         if (!returns) fail("'pop' goes with 'return'");
+                        if (x64) fail("'pop' isn't the 64-bit games': their functions take no arguments off the stack (return alone)");
                         const int64_t n = inum("pop");
                         if (n < 0 || n > 1024 || n % 4) fail("'pop' is the bytes of arguments the function's ret takes off: 0 to 1024, a multiple of 4");
                         h.pop = (uint32_t)n;
@@ -1045,9 +1086,11 @@ bool load(const std::vector<std::string> &dirs, const std::string &game, const s
                     auto base_reg = [&](const char *k) {   // a register's name, its number in mod_registers
                         const std::string name = str(k, true);
                         const std::vector<std::string> regs = core().mod_registers();
-                        for (size_t i = 0; i < regs.size() && i < 8; i++)
+                        const size_t general = x64 ? 16 : 8;   // (the flags register after them)
+                        for (size_t i = 0; i < regs.size() && i < general; i++)
                             if (regs[i] == name) return (int)i;
-                        fail("'" + std::string(k) + "' is a general register (eax ecx edx ebx esp ebp esi edi), not '" + name + "'");
+                        fail("'" + std::string(k) + "' is a general register (" +
+                             (x64 ? std::string("rax rcx rdx rbx rsp rbp rsi rdi r8-r15") : std::string("eax ecx edx ebx esp ebp esi edi")) + "), not '" + name + "'");
                         return -1;
                     };
                     if (!strcmp(does, "none")) {
@@ -1131,7 +1174,7 @@ bool load(const std::vector<std::string> &dirs, const std::string &game, const s
                     p.module = str("module", false);
                     if (!p.module.empty() && (p.while_rate || flag("while_rate") || flag("between_ticks") || flag("per_picture")))
                         fail("a patch in a module (the PC games) can't be tied to a [[rate]]");
-                    if (t.values.count("original")) p.original = hex("original");   // none: written every frame (a cheat)
+                    if (t.values.count("original")) p.original = hex_masked("original", p.mask);   // none: written every frame (a cheat)
                     p.per_picture = flag("per_picture");
                     if (t.values.count("value")) {   // its bytes a setting's value (the machine's order)
                         const std::string v = t.values.at("value");
@@ -1147,13 +1190,14 @@ bool load(const std::vector<std::string> &dirs, const std::string &game, const s
                             if (!std::isfinite(p.scale)) fail("'scale' is a number");
                         }
                         if (p.original.size() != (size_t)p.vsize) fail("a value patch has its 'original', as many bytes as its 'size'");
+                        if (!p.mask.empty()) fail("a value patch's 'original' is every byte (no \"??\")");
                         p.replace = p.original;   // (made from the setting once the mod's settings are known)
                         used.try_emplace("settings", "a patch's value = \"setting:\"");
                     } else if (t.values.count("size") || t.values.count("scale")) {
                         fail("'size' and 'scale' go with 'value'");
                     } else if (p.per_picture) {   // its replace is the rate's: made as the rate comes on
-                        if (p.original.size() != 4 || t.values.count("replace") || flag("between_ticks"))
-                            fail("a per_picture patch is a float (4 bytes of 'original'), without 'replace' or between_ticks");
+                        if (p.original.size() != 4 || !p.mask.empty() || t.values.count("replace") || flag("between_ticks"))
+                            fail("a per_picture patch is a float (4 bytes of 'original', no \"??\"), without 'replace' or between_ticks");
                         p.replace = p.original;
                     } else
                         p.replace = hex("replace");
@@ -1166,23 +1210,96 @@ bool load(const std::vector<std::string> &dirs, const std::string &game, const s
                     if (!p.original.empty() && p.original.size() != p.replace.size()) fail("'original' and 'replace' are as long as each other");
                     if (!off) g_patches.push_back(std::move(p));
                 } else if (t.kind == "text") {
-                    known({"find", "replace", "from", "to", "every", "when"});
+                    known({"find", "replace", "from", "to", "every", "when", "encoding", "module", "refs"});
                     Text x;
                     x.t.mod = mod.name;
                     x.t.line = where;
                     x.t.label = str("find", true);
-                    if (!to_sjis(str("find", true), x.t.find)) fail("'find' has a character Shift-JIS hasn't");
-                    if (!to_sjis(str("replace", true), x.t.replace)) fail("'replace' has a character Shift-JIS hasn't");
+                    const std::vector<std::string> caps = core().mod_capabilities();
+                    const bool moves = std::find(caps.begin(), caps.end(), "text-move") != caps.end();   // (the 64-bit PC loader's)
+                    const std::string enc = str("encoding", false);
+                    if (enc == "utf-16") {
+                        x.t.unit = 2;
+                        if (!to_utf16(str("find", true), x.t.find) || !to_utf16(str("replace", true), x.t.replace)) fail("a text isn't UTF-8");
+                    } else if (enc.empty() || enc == "shift-jis") {
+                        if (!to_sjis(str("find", true), x.t.find)) fail("'find' has a character Shift-JIS hasn't");
+                        if (!to_sjis(str("replace", true), x.t.replace)) fail("'replace' has a character Shift-JIS hasn't");
+                    } else {
+                        fail("'encoding' is \"shift-jis\" (the default) or \"utf-16\"");
+                    }
                     if (x.t.find.empty()) fail("'find' is empty");
-                    if (std::count(x.t.find.begin(), x.t.find.end(), 0) || std::count(x.t.replace.begin(), x.t.replace.end(), 0))
-                        fail("a text has no zero byte in it");
+                    for (size_t i = 0; i + x.t.unit <= x.t.find.size(); i += x.t.unit)
+                        if (!x.t.find[i] && (x.t.unit == 1 || !x.t.find[i + 1])) fail("a text has no zero character in it");
+                    for (size_t i = 0; i + x.t.unit <= x.t.replace.size(); i += x.t.unit)
+                        if (!x.t.replace[i] && (x.t.unit == 1 || !x.t.replace[i + 1])) fail("a text has no zero character in it");
                     if (t.values.count("from") != t.values.count("to")) fail("'from' and 'to' go together");
                     if (t.values.count("from")) {
-                        x.t.from = (uint32_t)num("from"), x.t.to = (uint32_t)num("to");
+                        x.t.from = num("from"), x.t.to = num("to");
                         if (x.t.to <= x.t.from) fail("'to' is after 'from'");
+                        if (!moves && x.t.to > 0xffffffffull) fail("'from' and 'to' are 32-bit addresses on this machine");
                     }
                     x.t.every = flag("every");
+                    if (t.values.count("module") || t.values.count("refs")) {
+                        if (!moves) fail("'module' and 'refs' are the 64-bit PC games' (their loader moves a longer text)");
+                        x.t.module = str("module", false);
+                        if (t.values.count("refs")) {   // [0x1234, 0x5678]: numbers on one line
+                            std::string v = t.values.at("refs");
+                            if (t.is_string.at("refs") || v.size() < 2 || v.front() != '[' || v.back() != ']')
+                                fail("'refs' is a list of addresses on one line: [0x34a1f2, 0x34a2c0]");
+                            v = v.substr(1, v.size() - 2);
+                            for (size_t at = 0;;) {
+                                at = v.find_first_not_of(" \t,", at);
+                                if (at == std::string::npos) break;
+                                const size_t end = v.find_first_of(" \t,", at);
+                                std::string n;
+                                for (char c : v.substr(at, end == std::string::npos ? std::string::npos : end - at)) if (c != '_') n += c;
+                                char *stop = nullptr;
+                                const uint64_t r = std::strtoull(n.c_str(), &stop, 0);
+                                if (n.empty() || *stop) fail("'refs' is a list of addresses on one line: [0x34a1f2, 0x34a2c0]");
+                                x.t.refs.push_back(r);
+                                if (end == std::string::npos) break;
+                                at = end;
+                            }
+                            if (x.t.refs.empty()) fail("'refs' is empty");
+                        }
+                    }
                     if (!off) g_texts.push_back(std::move(x));
+                } else if (t.kind == "font") {   // a fallback face for the letters the game's faces lack
+                    known({"fallback", "file", "for", "weight", "scale", "rise", "chars", "when"});
+                    const std::vector<std::string> caps = core().mod_capabilities();
+                    if (std::find(caps.begin(), caps.end(), "fonts") == caps.end())
+                        fail("[[font]] is the 64-bit PC games' (their loader draws the game's letters through Windows' GDI)");
+                    FontFallback f;
+                    f.mod = mod.name, f.where = where;
+                    f.fallback = str("fallback", true);
+                    if (f.fallback.empty() || f.fallback.size() > 31 * 3) fail("'fallback' is a font family's name (\"Noto Sans\")");
+                    if (t.values.count("file")) {
+                        const std::string fl = str("file", true);
+                        const std::filesystem::path fp = fs_path(fl);
+                        std::error_code ec;
+                        if (fl.empty() || fp.is_absolute() || fp.has_root_name() || fl.find("..") != std::string::npos || fl.find(':') != std::string::npos)
+                            fail("'file' is a font file in the mod's folder (\"fonts/MyFace.ttf\")");
+                        if (!std::filesystem::is_regular_file(fs_path(dir + "/" + fl), ec)) fail("'file' " + fl + " not found");
+                        named.insert(fl);
+                        f.file = dir + "/" + fl;
+                    }
+                    f.for_face = str("for", false);
+                    if (t.values.count("weight")) {
+                        f.weight = (int)inum("weight");
+                        if (f.weight < 100 || f.weight > 900) fail("'weight' is 100 to 900 (400 regular, 700 bold)");
+                    }
+                    if (t.values.count("scale")) {
+                        f.scale = real("scale");
+                        if (!(f.scale >= 0.5 && f.scale <= 2)) fail("'scale' is 0.5 to 2 (the em against the game font's)");
+                    }
+                    if (t.values.count("rise")) {
+                        f.rise = real("rise");
+                        if (!(f.rise >= -0.5 && f.rise <= 0.5)) fail("'rise' is -0.5 to 0.5 (a part of the em, up)");
+                    }
+                    f.chars = str("chars", false);
+                    if (f.fallback.find('\t') != std::string::npos || f.for_face.find('\t') != std::string::npos || f.chars.find('\t') != std::string::npos)
+                        fail("no tab in a [[font]]'s names");
+                    if (!off) g_fonts.emplace_back((size_t)(dirs.rend() - d) - 1, std::move(f));
                 } else if (t.kind == "sound") {   // the game's sound level with the mod (shell/level.h)
                     known({"level_db", "when"});
                     double db = 0;
@@ -1598,6 +1715,15 @@ void display_rate(double hz) { g_display_hz = hz; }
 
 namespace {
 
+// A patch's 'original' at m, its carried bytes (mask: docs/MODS.md, "??")
+bool carried_match(const uint8_t *m, const Patch &p) {
+    const size_t n = p.original.size();
+    if (p.mask.empty()) return memcmp(m, p.original.data(), n) == 0;
+    for (size_t k = 0; k < n; k++)
+        if (p.mask[k] && m[k] != p.original[k]) return false;
+    return true;
+}
+
 // A mod waiting to go in whole (Gate): nothing of it in place yet
 bool held(const std::string &mod) {
     if (g_gates.empty()) return false;
@@ -1634,7 +1760,7 @@ void gates_frame() {
             if (!p.fits && look && p.module.empty()) {
                 const size_t k = p.original.size();
                 const uint8_t *m = core().mem(p.address, (uint32_t)k);
-                p.fits = m && (memcmp(m, p.original.data(), k) == 0 || memcmp(m, p.replace.data(), k) == 0);
+                p.fits = m && (carried_match(m, p) || memcmp(m, p.replace.data(), k) == 0);
             }
             fit += p.fits;
         }
@@ -1734,10 +1860,10 @@ void frame() {
             x.done = true;
             continue;
         }
-        const uint8_t *m = core().mem(x.t.from, x.t.to - x.t.from);
+        const uint8_t *m = core().mem((uint32_t)x.t.from, (size_t)(x.t.to - x.t.from));
         if (!m) continue;
         std::string why;
-        const auto found = find_text(x.t, m, x.t.to - x.t.from, x.t.from, &why);
+        const auto found = find_text(x.t, m, (size_t)(x.t.to - x.t.from), (uint32_t)x.t.from, &why);
         if (found.empty() && why.empty()) continue;   // not loaded yet
         x.done = true;
         if (!why.empty()) {
@@ -1783,7 +1909,8 @@ void frame() {
         if (p.while_rate && (!rate_on || (p.between_ticks && g_tick))) {   // the original back, if the patch is there
             const size_t n = p.original.size();
             auto *m = const_cast<uint8_t *>(core().mem(p.address, (uint32_t)n));
-            if (m && memcmp(m, p.replace.data(), n) == 0) {
+            // (with "??": only once it went in here, those bytes kept as they were; never the pattern's 0s)
+            if (m && memcmp(m, p.replace.data(), n) == 0 && (p.mask.empty() || p.kept)) {
                 memcpy(m, p.original.data(), n);
                 core().code_changed(p.address, (uint32_t)n);
             }
@@ -1792,7 +1919,9 @@ void frame() {
         const size_t n = p.replace.size();
         auto *m = const_cast<uint8_t *>(core().mem(p.address, (uint32_t)n));
         if (!m || memcmp(m, p.replace.data(), n) == 0) continue;   // not mapped, or in place
-        if (!p.original.empty() && memcmp(m, p.original.data(), n) != 0) continue;   // not loaded (yet): wait
+        if (!p.original.empty() && !carried_match(m, p)) continue;   // not loaded (yet): wait
+        for (size_t k = 0; k < p.mask.size(); k++)   // the bytes at its "??" as they are: what goes back
+            if (!p.mask[k]) p.original[k] = m[k], p.kept = true;
         memcpy(m, p.replace.data(), n);
         core().code_changed(p.address, (uint32_t)n);
         if (!p.logged) {
@@ -1813,7 +1942,7 @@ int gate_group(const std::string &mod) {
 std::vector<MemoryPatch> memory_patches() {
     std::vector<MemoryPatch> out;
     for (const Patch &p : g_patches)
-        if (!p.while_rate && !p.under) out.push_back({p.mod, p.address, p.module, p.original, p.replace, p.once, gate_group(p.mod), p.find, p.value});
+        if (!p.while_rate && !p.under) out.push_back({p.mod, p.address, p.module, p.original, p.replace, p.once, gate_group(p.mod), p.find, p.value, p.mask});
     return out;
 }
 
@@ -1821,7 +1950,7 @@ std::vector<RatePatch> rate_patches() {
     std::vector<RatePatch> out;
     for (const Patch &p : g_patches)
         if (p.while_rate && p.module.empty() && !p.under)
-            out.push_back({{p.mod, p.address, p.module, p.original, p.replace, false, gate_group(p.mod)}, p.between_ticks, p.per_picture});
+            out.push_back({{p.mod, p.address, p.module, p.original, p.replace, false, gate_group(p.mod), -1, -1, p.mask}, p.between_ticks, p.per_picture});
     return out;
 }
 
@@ -1853,17 +1982,18 @@ std::vector<TextPatch> text_patches() {
 
 std::vector<MemoryPatch> find_text(const TextPatch &t, const uint8_t *mem, size_t n, uint32_t base, std::string *why) {
     std::vector<MemoryPatch> out;
-    const size_t len = t.find.size();
+    const size_t len = t.find.size(), u = t.unit == 2 ? 2 : 1;
+    auto zero = [&](size_t at) { return !mem[at] && (u == 1 || !mem[at + 1]); };   // a zero unit at `at`
     size_t places = 0, tight = SIZE_MAX;
-    for (size_t i = 0; i + len < n; i++) {
-        if (mem[i] != t.find[0] || (i && mem[i - 1]) || mem[i + len] || memcmp(mem + i, t.find.data(), len)) continue;
+    for (size_t i = (u - (base % u)) % u; i + len + u <= n; i += u) {
+        if (mem[i] != t.find[0] || (i >= u && !zero(i - u)) || !zero(i + len) || memcmp(mem + i, t.find.data(), len)) continue;
         places++;
         // its room: the string, its zero and the zeros after it (up to the next string), a zero kept
         size_t room = len;
-        while (i + room < n && !mem[i + room] && room < len + 256) room++;
-        const size_t w = std::max(len, t.replace.size() + 1);
+        while (i + room + u <= n && zero(i + room) && room < len + 256) room += u;
+        const size_t w = std::max(len, t.replace.size() + u);
         if (w > room) {
-            tight = std::min(tight, room - 1);
+            tight = std::min(tight, room - u);
             continue;
         }
         MemoryPatch p;
@@ -1882,6 +2012,36 @@ std::vector<MemoryPatch> find_text(const TextPatch &t, const uint8_t *mem, size_
         snprintf(a, sizeof a, "has room for %zu bytes, the replacement is %zu", tight, t.replace.size());
         *why = "\"" + t.label + "\" " + a + " (" + t.line + ")";
     }
+    return out;
+}
+
+bool to_utf16(const std::string &utf8, std::vector<uint8_t> &out) {
+    out.clear();
+    for (size_t i = 0; i < utf8.size();) {
+        const unsigned char c = (unsigned char)utf8[i];
+        const int n = c < 0x80 ? 1 : (c & 0xe0) == 0xc0 ? 2 : (c & 0xf0) == 0xe0 ? 3 : (c & 0xf8) == 0xf0 ? 4 : 0;
+        if (!n || i + (size_t)n > utf8.size()) return false;
+        uint32_t cp = n == 1 ? c : n == 2 ? c & 0x1f : n == 3 ? c & 0x0f : c & 0x07;
+        for (int k = 1; k < n; k++) {
+            const unsigned char x = (unsigned char)utf8[i + (size_t)k];
+            if ((x & 0xc0) != 0x80) return false;
+            cp = cp << 6 | (x & 0x3f);
+        }
+        static const uint32_t least[] = {0, 0, 0x80, 0x800, 0x10000};
+        if (cp < least[n] || cp > 0x10ffff || (cp >= 0xd800 && cp < 0xe000)) return false;   // overlong, past Unicode, a surrogate
+        auto put = [&](uint32_t w) { out.push_back((uint8_t)w), out.push_back((uint8_t)(w >> 8)); };
+        if (cp >= 0x10000) put(0xd800 + ((cp - 0x10000) >> 10)), put(0xdc00 + ((cp - 0x10000) & 0x3ff));
+        else put(cp);
+        i += (size_t)n;
+    }
+    return true;
+}
+
+std::vector<FontFallback> font_fallbacks() {
+    std::vector<std::pair<size_t, FontFallback>> v = g_fonts;
+    std::stable_sort(v.begin(), v.end(), [](const auto &a, const auto &b) { return a.first < b.first; });
+    std::vector<FontFallback> out;
+    for (auto &[k, f] : v) out.push_back(std::move(f));
     return out;
 }
 
@@ -1933,6 +2093,7 @@ std::vector<std::string> capabilities() {
     c.push_back("choose");     // ... files and patches chosen by a setting (`when`, [[files]], `choices`)
     c.push_back("messages");   // ... a message source read for the mod's script ([[messages]], host/messages.h)
     c.push_back("files");      // ... a script's text files (hk.file: its own folder's, the player's beside its settings)
+    c.push_back("press");      // ... the game's controls pressed by a script (hk.press, as a macro's; hk.controls_read)
     if (core().mod_memory()) c.push_back("memory");   // ... and the machine's memory, where it's its own
     for (const std::string &o : g_offered)
         if (std::find(c.begin(), c.end(), o) == c.end()) {
@@ -2197,6 +2358,7 @@ void report() {
 void clear() {
     g_patches.clear();
     g_texts.clear();
+    g_fonts.clear();
     g_rates.clear();
     g_mods.clear();
     g_sound_levels.clear();

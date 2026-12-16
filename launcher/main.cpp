@@ -44,6 +44,7 @@
 #include "scriptfont.h"
 #include "nvidia.h"
 #include "dipsdialog.h"
+#include "gameserverdialog.h"
 #include "modsdialog.h"
 #include "modsettingsdialog.h"
 #include "theme.h"
@@ -162,6 +163,8 @@ int main(int argc, char **argv) {
         else if (what.startsWith("mod-settings:"))   // (a given mod's: mod-settings:GAME/FOLDER)
             win = new ModSettingsDialog(what.mid(13).section('/', 0, 0), what.mid(13).section('/', 1), &w);
         else if (what == "dips") win = new DipsDialog("popn1j", "pop'n music", &w);
+        else if (what == "game-server") win = new GameServerDialog("popn15", "pop'n music 15 ADVENTURE", true, false, &w);   // (its choice as launcher.ini has it)
+        else if (what.startsWith("game-server:")) win = new GameServerDialog(what.mid(12), what.mid(12), false, false, &w);   // (another game's, by id)
         else if (what == "about") win = new AboutDialog(&w);
         else if (what == "capture") win = new CaptureDialog("P1 Turntable", false, &w);   // (one binding, its 6 s)
         else if (what == "capture-all") win = new CaptureDialog("P1 Button 3", false, &w, "3 of 16", true);   // (Bind all's walk)
@@ -218,7 +221,7 @@ int main(int argc, char **argv) {
         w.setEcho(true);
         QTimer::singleShot(0, &w, [&w, files = args.mid(1)] { w.addGameFiles(files); });
     } else if (args.size() >= 2 && args.first() == "--updated") {   // tools/update.py, once the new files are in
-        QTimer::singleShot(0, &w, [&w, v = args[1]] { QMessageBox::information(&w, "HIRAKU", language::tr("Updater", "HIRAKU is now %1.").arg(v)); });   // TR: %1 is the version, "0.15.0"
+        QTimer::singleShot(0, &w, [&w, v = args[1]] { QMessageBox::information(&w, "HIRAKU", language::tr("Updater", "HIRAKU is now %1.").arg(upd::versionText(v))); });   // TR: %1 is the version, "0.15.0"
     } else if (args.size() >= 2 && args.first() == "--update-failed") {
         if (!upd::cutShort())   // (cut short: said above)
             QTimer::singleShot(0, &w, [&w, why = args[1]] {

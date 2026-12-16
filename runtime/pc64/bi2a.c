@@ -15,6 +15,7 @@
 // lamp words). Any other device class, registry key, file or handle goes to Windows as before.
 #include "pc64.h"
 #include "../pc/link.h"
+#include "ticker.h"
 
 #include <setupapi.h>
 #include <stdio.h>
@@ -126,6 +127,18 @@ static void inputs(uint8_t in[0x2e]) {
     struct hk_pc_link *l = pc64_link();
     static const int slider_at[5] = {0, 2, 4, 6, 7};
     if (l) for (int i = 0; i < 5; i++) in[slider_at[i]] = (uint8_t)((l->slider[i] & 15) << 4);
+    if (l) {   // the effector's sliders as the game is given them, said at each change (the first 300)
+        static uint8_t was[5] = {255, 255, 255, 255, 255};
+        static unsigned said;
+        uint8_t now[5];
+        for (int i = 0; i < 5; i++) now[i] = l->slider[i] & 15;
+        if (memcmp(was, now, 5) && said < 300) {
+            said++;
+            pc64_log("bi2a: picture %u: the sliders (0-15): VEFX %u, low EQ %u, high EQ %u, filter %u, play volume %u", pc64_frames, now[0], now[1],
+                     now[2], now[3], now[4]);
+        }
+        memcpy(was, now, 5);
+    }
     if (h & PC64_IN_COIN) in[1] |= 0x02;                                          // the coin switch
     if ((pad & HK_PC_C02_SERVICE) || (h & PC64_IN_SERVICE)) in[1] |= 0x04;
     if ((pad & HK_PC_C02_TEST) || (h & PC64_IN_TEST)) in[1] |= 0x08;
@@ -157,6 +170,23 @@ static void outputs(const uint8_t *o, size_t n) {
     if (o[5] & 0x80) led |= 4;     // VEFX
     if (o[6] & 0x80) led |= 8;     // Effect
     pc64_board_lamps(lamps, led);
+    // the 16-segment ticker (0x17-0x1f): onto the link's, as the C02 cabinet's (hiraku-pc's
+    // display_text(): a real board's ticker through --bio2, the window's title); said at each change,
+    // the first 40
+    char text[PC64_TICKER_LEN];
+    struct hk_pc_link *l = pc64_link();
+    if (l && pc64_ticker_from_outputs(o, n, text)) {
+        static char was[PC64_TICKER_LEN];
+        static unsigned said;
+        memcpy((void *)l->ticker, text, PC64_TICKER_LEN);
+        if (memcmp(was, text, PC64_TICKER_LEN) && said < 40) {
+            said++;
+            char s[4 * PC64_TICKER_LEN + 1];
+            pc64_ticker_said(text, s);
+            pc64_log("bi2a: the ticker \"%s\"", s);
+        }
+        memcpy(was, text, PC64_TICKER_LEN);
+    }
 }
 
 static void packet(void) {

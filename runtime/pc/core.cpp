@@ -89,6 +89,7 @@ extern char **environ;
 #include "host/window.h"
 #include "host/gpupicture.h"
 #include "host/popnio.h"
+#include "host/readers.h"
 #include "host/script.h"
 #include "pc/link.h"
 #include "pc/hooklist.h"
@@ -96,6 +97,7 @@ extern char **environ;
 #include "pc/owed.h"
 #include "pc/process.h"
 #include "pc/readahead.h"
+#include "pc/textplan.h"
 #include "shell/logall.h"
 #include "eamuse/server.h"
 #include "eamuse/lobby.h"
@@ -240,6 +242,32 @@ std::string md5_file(const std::string &path) {
 #ifndef _WIN32
 hk::pc::WinePaths g_wine_paths;
 #endif
+// A game.toml's [pc] table says `key = true` (read as it is when the game starts: a game added
+// before the key existed has it too, its machine.txt left alone)
+bool toml_pc_true(const std::string &toml, const char *key) {
+    FILE *f = fopen(toml.c_str(), "r");
+    if (!f) return false;
+    const size_t n = strlen(key);
+    char line[512];
+    bool in_pc = false, yes = false;
+    while (fgets(line, sizeof line, f)) {
+        const char *p = line + strspn(line, " \t");
+        if (*p == '[') {
+            in_pc = !strncmp(p, "[pc]", 4);
+            continue;
+        }
+        if (!in_pc || strncmp(p, key, n)) continue;
+        p += n;
+        p += strspn(p, " \t");
+        if (*p != '=') continue;
+        p++;
+        p += strspn(p, " \t");
+        yes = !strncmp(p, "true", 4);
+    }
+    fclose(f);
+    return yes;
+}
+
 bool g_plain_letters = false;   // the games under HIRAKU's loaders (AVS2 reads names its own way): ASCII names
 std::string win_path(std::string p) {
 #ifdef _WIN32
@@ -304,6 +332,10 @@ public:
             gpu_picture_ = true;
             return true;
         }
+        if (name == "--no-gpu-picture") {   // (a game whose game.toml asks for it: read back as before)
+            gpu_no_ = true;
+            return true;
+        }
         if (name == "--gpu-picture-nowait") {   // (the loader's copy not waited for: HK_PC64_GPU_NOWAIT=1)
             gpu_picture_ = true;
             set_env("HK_PC64_GPU_NOWAIT", "1");
@@ -316,6 +348,10 @@ public:
         }
         if (name == "--single-screen") {
             crt_ = true;
+            return true;
+        }
+        if (name == "--cameras") {   // (the 64-bit loader's HK_PC64_CAMERA)
+            cameras_ = true;
             return true;
         }
         if (name == "--market") {
@@ -360,11 +396,15 @@ public:
                            "  --game-ahead         the game draws its next picture while this one is shown: a frame\n"
                            "                       later from the controls to the screen, for a PC too slow otherwise\n"
                            "  --gpu-picture        Windows, the 64-bit PC games: the game's picture handed to the window\n"
-                           "                       on the graphics card, not read back (HK_PC_GPU_PICTURE=1 too; a test);\n"
+                           "                       on the graphics card, not read back (HK_PC_GPU_PICTURE=1 too). A game\n"
+                           "                       whose game.toml says [pc] gpu_picture = true has it without asking:\n"
+                           "                       --no-gpu-picture (HK_PC_GPU_PICTURE=0) reads its picture back as before;\n"
                            "                       --gpu-picture-nowait: the card's copy not waited for, --gpu-picture-flip:\n"
                            "                       the picture turned the other way up (tests)\n"
                            "  --single-screen      the 64-bit PC games on one 4:3 screen with nine buttons (an older\n"
                            "                       cabinet's): the main screen's middle at 640x480, no touch screen\n"
+                           "  --cameras            the 64-bit PC beatmania IIDX on a cabinet with its two cameras: the\n"
+                           "                       game uses them (without both, it stops at start-up with its I/O error)\n"
                            "  --market J|A|K|U     the 64-bit PC games: the cabinet's market (Japan, Asia, Korea, the\n"
                            "                       USA) in place of the game's prop/ea3-config.xml's\n"
                            "  --press-time         pop'n 15-18: each press judged by when it happened, not by the frame\n"
@@ -493,6 +533,63 @@ public:
             if (lower == "ezusb_video.dll" && c33_) from = bin_dir() + "/pc/c33/" + lower;   // the C33 cabinet's video board
             if (!copy_in(from, to_dir + "/" + f)) return false;
         }
+        return true;
+    }
+
+    // A 64-bit game's program for a version made of updates over a base (machine.txt's update=):
+    // the base program's modules/ and prop/ with each update's files over them (the later update's
+    // winning), as files in TO for the loader. A file is copied again when its size or date differs
+    // from the one it comes from; one none of them has now is taken away. The folders are only read
+    bool merge_program(const std::string &base, const std::vector<std::string> &updates, const std::string &to) {
+        namespace fs = std::filesystem;
+        const auto path = [](const std::string &s) { return fs::path(std::u8string(s.begin(), s.end())); };
+        const auto text = [](const fs::path &p) { const std::u8string u = p.generic_u8string(); return std::string(u.begin(), u.end()); };
+        const auto lower = [](std::string t) { for (char &c : t) c = (char)std::tolower((unsigned char)c); return t; };
+        std::map<std::string, std::pair<std::string, fs::path>> wins;   // (Windows' case-blind name) -> (the name, the file)
+        std::vector<std::string> roots{base};
+        roots.insert(roots.end(), updates.begin(), updates.end());
+        std::error_code ec;
+        for (const std::string &r : roots)
+            for (const char *sub : {"modules", "prop"}) {
+                const fs::path top = path(r) / sub;
+                if (!fs::is_directory(top, ec)) continue;
+                for (fs::recursive_directory_iterator it(top, ec), end; !ec && it != end; it.increment(ec))
+                    if (it->is_regular_file(ec)) {
+                        const std::string rel = text(fs::path(sub) / fs::relative(it->path(), top, ec));
+                        wins[lower(rel)] = {rel, it->path()};
+                    }
+                if (ec) {
+                    fprintf(stderr, "hiraku-pc: can't read %s: %s\n", text(top).c_str(), ec.message().c_str());
+                    return false;
+                }
+            }
+        int copied = 0, dropped = 0;
+        for (const auto &[key, w] : wins) {
+            const fs::path dest = path(to) / path(w.first), &from = w.second;
+            const auto when = fs::last_write_time(from, ec);
+            if (ec) return fprintf(stderr, "hiraku-pc: can't read %s\n", text(from).c_str()), false;
+            std::error_code e2;
+            if (fs::exists(dest, e2) && fs::file_size(dest, e2) == fs::file_size(from, ec) && !e2 && fs::last_write_time(dest, e2) == when && !e2)
+                continue;
+            fs::create_directories(dest.parent_path(), ec);
+            fs::permissions(dest, fs::perms::owner_write, fs::perm_options::add, e2);   // (a copy of a read-only file is read-only)
+            if (!fs::copy_file(from, dest, fs::copy_options::overwrite_existing, ec) || (fs::last_write_time(dest, when, ec), ec))
+                return fprintf(stderr, "hiraku-pc: can't copy %s to %s: %s\n", text(from).c_str(), text(dest).c_str(), ec.message().c_str()), false;
+            copied++;
+        }
+        for (const char *sub : {"modules", "prop"}) {   // what none has now (or by another case)
+            const fs::path top = path(to) / sub;
+            std::vector<fs::path> gone;
+            if (fs::is_directory(top, ec))
+                for (fs::recursive_directory_iterator it(top, ec), end; !ec && it != end; it.increment(ec)) {
+                    const std::string rel = text(fs::path(sub) / fs::relative(it->path(), top, ec));
+                    const auto w = wins.find(lower(rel));
+                    if (it->is_regular_file(ec) && (w == wins.end() || w->second.first != rel)) gone.push_back(it->path());
+                }
+            for (const fs::path &g : gone) dropped += fs::remove(g, ec) ? 1 : 0;
+        }
+        printf("hiraku-pc: the program: %s's modules/ and prop/ with the update%s over them, in %s (%d file%s copied, %d taken away)\n",
+               base.c_str(), updates.size() == 1 ? "'s" : "s'", to.c_str(), copied, copied == 1 ? "" : "s", dropped);
         return true;
     }
 
@@ -715,14 +812,28 @@ public:
     // folder's run/; the same link. machine.txt: core=pc, loader=pc64, contents=PATH, family=pcpopnhc
     bool init_pc64(const Options &o, std::map<std::string, std::string> &m, const std::string &contents) {
         pc64_ = true;
+        gpu_default_ = toml_pc_true(o.root + "/games/" + game_ + "/game.toml", "gpu_picture");
+        // their readers take FeliCa cards: a card reader's FeliCa number goes to the game as read, so a
+        // server outside HIRAKU finds the card's player (HK_READER_FELICA=fix: made E00401... as before)
+        if (const char *e = getenv("HK_READER_FELICA"); !(e && !strcmp(e, "fix"))) hk::host::readers_felica_as_read(true);
         hk::host::window_set_audio_own_clock(true);   // (its sound: the loader's device, by the PC's clock)
         // their cabinet's rate is their own 120 a second (not a 60 Hz cabinet's at a mod's rate: none
         // of the [[rate]] conditions, ghz() > cab_hz(), apply to them)
         cab_hz_ = hz_ = 120.0;
+        printf("hiraku-pc: the game's hold-ups over %.0f ms are its own pauses, nothing made up after them (HK_PC_OWED_MS=N: N ms)\n",
+               owed_ms());
         g_plain_letters = true;   // (win_path)
         contents_ = contents;
-        if (contents_.empty() || !hk::sys::is_dir(contents_ + "/modules")) {
-            fprintf(stderr, "hiraku-pc: %s isn't the game's folder (modules/, prop/, its data)\n", contents_.c_str());
+        // program=PATH beside contents=: the program's folder (modules/, prop/: an older version's) run
+        // on the data of another contents folder (a later installed version's, only read); else both
+        // are contents=
+        pc64_program_ = m["program"].empty() ? contents_ : program_;
+        if (pc64_program_ != contents_ && (contents_.empty() || !hk::sys::is_dir(contents_ + "/data"))) {
+            fprintf(stderr, "hiraku-pc: %s isn't a game's folder with its data (data/): the program's data isn't there\n", contents_.c_str());
+            return false;
+        }
+        if (pc64_program_.empty() || !hk::sys::is_dir(pc64_program_ + "/modules")) {
+            fprintf(stderr, "hiraku-pc: %s isn't the game's folder (modules/, prop/, its data)\n", pc64_program_.c_str());
             return false;
         }
         family_ = m.count("family") ? m["family"] : "pcpopnhc";
@@ -736,9 +847,37 @@ public:
         set_env("SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS", "1");
         if (crt_) set_env("HK_PC64_OUTPUT", "crt");   // the loader's single-screen mode (runtime/pc64/crt.c)
         set_env("HK_PC64_MARKET", market_);           // (runtime/pc64/main.c)
+        if (cameras_) set_env("HK_PC64_CAMERA", "1");  // (runtime/pc64/main.c)
         save_ = o.nvram_dir.empty() ? hk::user_data_dir(o.root) + "/" + game_ : o.nvram_dir;
         if (!take_save_folder()) return false;
         mkdirs(save_ + "/run");
+        // update=PATH (update2=, update3=...: in order): a version made of the base's folders with
+        // updates over them, each a contents folder holding only what it changes (modules/, prop/,
+        // data/), only read. Their data is laid over the base's by the loader (HK_PC64_UPDATE, under
+        // the mods); their program over the base's program in the save folder's program/
+        // (merge_program: the loader knows one program folder)
+        std::vector<std::string> updates;
+        for (int i = 1; i < 10; i++) {
+            const std::string key = i == 1 ? "update" : "update" + std::to_string(i), p = m[key];
+            if (p.empty()) break;
+            const std::string dumps = o.root + "/dumps/" + game_;
+            updates.push_back(p[0] == '/' || (p.size() > 1 && p[1] == ':') ? p : dumps + "/" + p);
+            if (!hk::sys::is_dir(updates.back())) {
+                fprintf(stderr, "hiraku-pc: %s (machine.txt's %s=) isn't a folder: the update isn't there\n", updates.back().c_str(), key.c_str());
+                return false;
+            }
+        }
+        std::string update_list;
+        if (!updates.empty()) {
+            if (!merge_program(pc64_program_, updates, save_ + "/program")) return false;
+            for (const std::string &u : updates) {
+                update_list += (update_list.empty() ? "" : ";") + win_path(u);
+                printf("hiraku-pc: the update %s over %s\n", u.c_str(), contents_.c_str());
+            }
+            pc64_program_ = save_ + "/program";
+        }
+        set_env("HK_PC64_UPDATE", update_list);          // (runtime/pc64/files.c)
+        set_env("HK_PC64_SOFT", m.count("soft") ? m["soft"] : "");   // the program's own soft ID (runtime/pc64/main.c)
         const std::string bin_dir = hk::sys::exe_path().substr(0, hk::sys::exe_path().rfind('/'));
         loader_ = bin_dir + "/pc/hiraku-pc64.exe";
         if (file_size(loader_) == UINT64_MAX) {
@@ -752,6 +891,7 @@ public:
         if (!make_link()) return false;
         set_env("HK_PC64_SAVE", win_path(save_ + "/run"));
         set_env("HK_PC64_LOG", win_path(save_ + "/pc.log"));
+        set_env("HK_PC64_DATA_ROOT", pc64_program_ != contents_ ? win_path(contents_) : "");   // (runtime/pc64/main.c)
         if (!ea_.pcbid.empty()) set_env("HK_PC64_PCBID", ea_.pcbid);   // (-p: the cabinet's own, not ea3-config's)
         // --single-screen: the save folder's single-screen/ (the game's files rearranged for one 4:3
         // screen, made from the player's own) read before the game's (the loader's HK_PC64_OVERLAY)
@@ -771,25 +911,60 @@ public:
         // their memory patches ([[patch]], with module = "popn.dll" at an offset in it): the loader
         // puts them in (runtime/pc64/patches.c), a line each: "WHERE ONCE ORIGINAL REPLACE"
         patches_ = hk::mods::memory_patches();
+        // ... and their [[text]]s, found in the module's file: in place (patches, after the mods'
+        // own) or moved by the loader (runtime/pc/textplan.h, the loader's HK_PC64_TEXTS)
+        const std::string game_dll = !m["exe"].empty() ? m["exe"] : "popn.dll";
+        if (!pc64_texts(game_dll)) return false;
+        // ... and their [[font]]s (runtime/pc64/glyphs.c, HK_PC64_FONTS: a line each, "FALLBACK<tab>FILE
+        // <tab>FOR<tab>WEIGHT<tab>SCALE<tab>RISE<tab>CHARS", "-" for none)
+        std::string flist;
+        for (const auto &f : hk::mods::font_fallbacks()) {
+            char nums[64];
+            snprintf(nums, sizeof nums, "\t%d\t%.4f\t%.4f\t", f.weight, f.scale, f.rise);
+            flist += f.fallback + "\t" + (f.file.empty() ? "-" : win_path(f.file)) + "\t" + (f.for_face.empty() ? "-" : f.for_face) + nums +
+                     (f.chars.empty() ? "-" : f.chars) + "\n";
+        }
+        std::ofstream(save_ + "/mods-fonts.txt", std::ios::trunc) << flist;
+        set_env("HK_PC64_FONTS", flist.empty() ? "" : win_path(save_ + "/mods-fonts.txt"));
+        if (!flist.empty()) printf("mods: %zu fallback face%s for the game's letters\n", hk::mods::font_fallbacks().size(),
+                                   hk::mods::font_fallbacks().size() == 1 ? "" : "s");
         std::string plist;
+        for (size_t i = patches_.size(); i-- > 0;)   // (the 64-bit loader's patches go by module and offset)
+            if (patches_[i].find >= 0) {
+                fprintf(stderr, "mods: %s: a [[patch]] at a [[find]]'s place isn't the 64-bit games' yet (left out; a [[hook]]'s at can be one)\n",
+                        patches_[i].mod.c_str());
+                patches_.erase(patches_.begin() + (long)i);
+            }
         for (const auto &p : patches_) {
             char a[96];
             snprintf(a, sizeof a, "%s%s%08x %d ", p.module.c_str(), p.module.empty() ? "" : "+", p.address, p.once ? 1 : 0);
             std::string o, r;
             char x[3];
-            for (uint8_t v : p.original) snprintf(x, sizeof x, "%02x", v), o += x;
+            for (size_t k = 0; k < p.original.size(); k++)   // ("??": a byte the mod doesn't carry, patches.c)
+                if (!p.mask.empty() && !p.mask[k]) o += "??";
+                else snprintf(x, sizeof x, "%02x", p.original[k]), o += x;
             for (uint8_t v : p.replace) snprintf(x, sizeof x, "%02x", v), r += x;
             plist += a + (o.empty() ? std::string("-") : o) + " " + r + "\n";
         }
-        if (patches_.size() > 256) {
-            fprintf(stderr, "mods: %zu memory patches; a PC game takes 256\n", patches_.size());
-            return false;
-        }
+        // (no limit to their number: the loader reads them all; the link tells of the first 256)
         std::ofstream(save_ + "/mods-patches.txt", std::ios::trunc) << plist;
         set_env("HK_PC_PATCHES", plist.empty() ? "" : win_path(save_ + "/mods-patches.txt"));
         if (!plist.empty()) printf("mods: %zu memory patches go to the game\n", patches_.size());
+        // ... and their [[find]]s, [[hook]]s and game scripts (runtime/pc64/hooks.c, hiraku-lua64.dll)
+        finds_ = hk::mods::find_specs();
+        if (finds_.size() > HK_PC_FINDS) {
+            fprintf(stderr, "mods: %zu [[find]]s; a PC game takes %u\n", finds_.size(), HK_PC_FINDS);
+            return false;
+        }
+        const std::string fl = hk::pc::find_list(finds_);
+        std::ofstream(save_ + "/mods-finds.txt", std::ios::trunc) << fl;
+        set_env("HK_PC_FINDS", fl.empty() ? "" : win_path(save_ + "/mods-finds.txt"));
+        if (!hand_hooks("hiraku-lua64.dll")) return false;
         { std::ofstream(save_ + "/pc.log", std::ios::trunc); }
-        printf("hiraku-pc: %s from %s; saves in %s\n", game_.c_str(), contents_.c_str(), save_.c_str());
+        if (pc64_program_ != contents_)
+            printf("hiraku-pc: %s from %s, its data from %s; saves in %s\n", game_.c_str(), pc64_program_.c_str(), contents_.c_str(), save_.c_str());
+        else
+            printf("hiraku-pc: %s from %s; saves in %s\n", game_.c_str(), contents_.c_str(), save_.c_str());
         fflush(stdout);
         return true;
     }
@@ -916,8 +1091,8 @@ public:
     bool frame_repeated() const override { return repeating_; }
     bool mod_memory() const override { return false; }   // (mem(): the watched words only)
     // Hooks ([[hook]], docs/MODS.md, "The PC games"): in the game's own process, HIRAKU's DLL there
-    // putting each in place (runtime/pc/hooks.c); the 32-bit games' (x86) registers; not the 64-bit
-    // loader's game yet
+    // putting each in place (runtime/pc/hooks.c); the 32-bit games' (x86) registers; the 64-bit
+    // loader's (x64: runtime/pc64/hooks.c) since 2026-12-07
     void mod_for(const std::string &root, const std::string &game) override {
         auto m = hk::read_kv(root + "/dumps/" + game + "/machine.txt");
         mods_pc64_ = m["loader"] == "pc64";
@@ -956,10 +1131,14 @@ public:
     }
     // hooks and game scripts (in the game's process): the 32-bit games
     std::vector<std::string> mod_capabilities() const override {
-        return mods_pc64_ ? std::vector<std::string>{} : std::vector<std::string>{"hook", "game-script", "game-memory", "game-call", "find"};
+        // (the 64-bit loader's: [[font]], and [[text]]s moved when longer than their room; its hooks and
+        // game scripts since 2026-12-07, runtime/pc64/hooks.c; the kept store both, runtime/pc/modstore.h)
+        return mods_pc64_ ? std::vector<std::string>{"fonts", "text-move", "hook", "game-script", "game-memory", "game-call", "find", "store"}
+                          : std::vector<std::string>{"hook", "game-script", "game-memory", "game-call", "find", "store"};
     }
     std::vector<std::string> mod_registers() const override {
-        if (mods_pc64_) return {};
+        if (mods_pc64_)   // (runtime/pc64/hooks.c's numbers: their places here)
+            return {"rax", "rcx", "rdx", "rbx", "rsp", "rbp", "rsi", "rdi", "r8", "r9", "r10", "r11", "r12", "r13", "r14", "r15", "rflags"};
         return {"eax", "ecx", "edx", "ebx", "esp", "ebp", "esi", "edi", "eflags"};   // (hooks.c's numbers: their places here)
     }
     bool mod_hooks_elsewhere() const override { return true; }
@@ -971,9 +1150,16 @@ public:
         // the loaders' games: their code is the DLL the loader starts (popn22.dll, popn.dll), in the
         // game's folder's modules/
         if (m.count("loader") && !m["contents"].empty()) {
-            const std::string c = m["contents"];
+            // (a 64-bit game's program from another folder than its data's: program=)
+            const std::string c = m["loader"] == "pc64" && !m["program"].empty() ? m["program"] : m["contents"];
             const std::string dll = !m["exe"].empty() ? m["exe"] : m["loader"] == "pc64" ? "popn.dll" : "popn22.dll";
-            return (c[0] == '/' || (c.size() > 1 && c[1] == ':') ? c : dumps + "/" + c) + "/modules/" + dll;
+            const auto full = [&](const std::string &p) { return p[0] == '/' || (p.size() > 1 && p[1] == ':') ? p : dumps + "/" + p; };
+            // (a version made of updates over a base: the last update's DLL when it has one)
+            for (int i = 9; i >= 1 && m["loader"] == "pc64"; i--) {
+                const std::string u = m[i == 1 ? "update" : "update" + std::to_string(i)];
+                if (!u.empty() && file_size(full(u) + "/modules/" + dll) != UINT64_MAX) return full(u) + "/modules/" + dll;
+            }
+            return full(c) + "/modules/" + dll;
         }
         if (m.count("loader") || m["program"].empty() || m["exe"].empty()) return {};
         const std::string p = m["program"];
@@ -994,6 +1180,13 @@ public:
         return v[107];
     }
     uint64_t frame_count() const override { return frame_; }
+    // the game's polls of its board (link.h's game_alive: the DLL's or the loader's count), 0 before
+    // the game is linked
+    int64_t controls_read() const override { return link_ ? (int64_t)link_->game_alive : 0; }
+
+    // No in-between pictures at all (render_between below): the loaders' games, whose Direct3D the DLL
+    // doesn't replay, and --game-ahead
+    bool makes_in_between() const override { return !(ahead_ || pc64_ || pc32_); }
 
     // In-between pictures for a display faster than the game (--smooth-motion, docs/SMOOTH.md). The
     // PC IIDX games count everything in frames, so their notes can't be drawn more often by the game
@@ -1003,7 +1196,7 @@ public:
     // with the frame before's (the same texture and size, hiraku/scroll_guess.h votes the scroll).
     // Only while the game waits for its next frame (not with --game-ahead).
     const uint32_t *render_between(double t, int &w, int &h) override {
-        if (!link_ || ahead_ || pc64_ || pc32_) return nullptr;
+        if (!link_ || !makes_in_between()) return nullptr;
         if (!link_->smooth) {   // the DLL records from the next frame on
             link_->smooth = 1;
             return nullptr;
@@ -1156,9 +1349,11 @@ public:
         tt_frac_[player] -= whole * 4;
         link_->turntable[player] = (uint8_t)(link_->turntable[player] + whole);
     }
-    // The C02 cabinet's 16-segment ticker
+    // The C02 cabinet's 16-segment ticker; and a 64-bit game of the family "iidx"'s, in the older
+    // cabinet's mode (its BI2A board's, runtime/pc64/bi2a.c: the newer cabinet's board has none, the
+    // ticker stays empty)
     std::string display_text() const override {
-        if (!c02_ || !link_) return {};
+        if (!(c02_ || (pc64_ && iidx_pad_)) || !link_) return {};
         std::string t((const char *)link_->ticker, 9);
         t.erase(std::find(t.begin(), t.end(), '\0'), t.end());
         return t;
@@ -1232,12 +1427,23 @@ public:
                 }
                 shown++;
                 char b[48];
-                snprintf(b, sizeof b, "%s%.1f s: %u", l.empty() ? "" : ", ", r.t, r.n);
+                if (r.made) snprintf(b, sizeof b, "%s%.1f s: %u (%u made up)", l.empty() ? "" : ", ", r.t, r.n, r.made);
+                else snprintf(b, sizeof b, "%s%.1f s: %u", l.empty() ? "" : ", ", r.t, r.n);
                 l += b;
             }
             char first[48] = "";
             if (late_runs_.size() >= kept) snprintf(first, sizeof first, " (the first %zu kept)", kept);
             printf("hiraku-pc: the game's hold-ups (the second of the run: frames shown again): %s%s\n", l.c_str(), first);
+        }
+        if (late_short_) {   // (late_picture_line)
+            static const char *gaps[GAP_BINS] = {"<1", "1-2", "2-2.5", "2.5-3", "3-3.5", "3.5-5", "5-5.5", "5.5-6", "6-8", "8-10", "10-20", "20+"};
+            std::string l;
+            for (int i = 0; i < GAP_BINS; i++)
+                if (late_gaps_[i]) l += (l.empty() ? "" : ", ") + std::string(gaps[i]) + " s: " + std::to_string(late_gaps_[i]);
+            printf("hiraku-pc: the game's moments late once its sound started (1-12 frames shown again): %llu; its go seen late (the loader "
+                   "waiting for it) %llu, its own frame long %llu (the go's lateness measured for %llu of them, inferred for the rest); the "
+                   "time from one to the next: %s\n", (unsigned long long)late_short_, (unsigned long long)late_go_seen_,
+                   (unsigned long long)late_own_, (unsigned long long)late_measured_, l.empty() ? "-" : l.c_str());
         }
         if (feeder_starts_)   // (stop_feeder has run: shutdown comes first)
             printf("hiraku-pc: the sound by a thread of its own: started %llu time%s, %.2f s of CPU in %.0f s (%.2f %% of a core)%s\n",
@@ -1365,6 +1571,8 @@ public:
             const auto now = std::chrono::steady_clock::now();
             if (seq != seen) {
                 std::atomic_thread_fence(std::memory_order_acquire);
+                late_picture_line(seq, now);   // (the log's: a picture after a moment's hold-up, where its time went)
+                in_pause_ = false;
                 noticed_[last_wait_]++;   // (how this picture was noticed, for the report)
                 last_wait_ = 0;
                 seen = seq;
@@ -1387,6 +1595,7 @@ public:
                 if (!owed.show) {
                     owed_--;
                     made_up_++;
+                    if (!late_runs_.empty()) late_runs_.back().made++;   // (the report: after which hold-up)
                     slow_run_ = 0;
                     keep_before_go();
                     go(seq);
@@ -1465,11 +1674,22 @@ public:
                 repeats_++;
                 // once the game's sound has started: owed (above), as long as it's a moment's
                 // hold-up; a longer pause (loading) is the game's own, its frames as they come
-                // (half a second's: MAX_OWED cabinet frames, more pictures at a mod's rate)
-                if (sound_on_ && (owed_ += per_frame_) > MAX_OWED * std::max(1.0, ghz() / (pc64_ ? 60.0 : cab_hz()))) {
+                // (owed_limit: half a second's, MAX_OWED cabinet frames, more pictures at a mod's rate;
+                // a 64-bit PC game's 100 ms)
+                // A pause stays a pause to its end: past that limit nothing more is owed until the game's
+                // next picture (else the rest of a long loading, its length less a multiple of the limit,
+                // was made up after it: the next screen's first frames drawn and never shown, a jump
+                // into its animation after the wait; HK_PC_PAUSE_OWES=1: as before)
+                // (HK_PC_MAKE_UP=0, to compare: nothing ever owed, every picture shown as it comes)
+                static const bool pause_owes = getenv("HK_PC_PAUSE_OWES") && *getenv("HK_PC_PAUSE_OWES") == '1';
+                static const bool never_owe = getenv("HK_PC_MAKE_UP") && *getenv("HK_PC_MAKE_UP") == '0';
+                if ((in_pause_ && !pause_owes) || (never_owe && sound_on_)) {
+                    not_made_up_ += per_frame_;
+                } else if (sound_on_ && (owed_ += per_frame_) > owed_limit()) {
                     not_made_up_ += owed_;
                     if (ghz() > cab_hz() + 0.5) not_made_up_rate_ += owed_;
                     owed_ = 0;
+                    in_pause_ = true;
                 }
                 // when, for the report: a run of frames shown again, from the moment the game was
                 // told to go on (its sound started: not its start-up)
@@ -1983,7 +2203,7 @@ private:
             }
         }
         for (const auto &t : texts) {
-            uint32_t from = t.to ? t.from : image_base, to = t.to ? t.to : image_base + image_size;
+            uint32_t from = t.to ? (uint32_t)t.from : image_base, to = t.to ? (uint32_t)t.to : image_base + image_size;
             from = std::max(from, image_base), to = std::min(to, image_base + image_size);
             std::string why;
             auto found = to > from ? hk::mods::find_text(t, image.data() + (from - image_base), to - from, from, &why)
@@ -1992,6 +2212,50 @@ private:
             else if (found.empty()) fprintf(stderr, "mods: %s: \"%s\" isn't in %s (%s)\n", t.mod.c_str(), t.label.c_str(), exe_.c_str(), t.line.c_str());
             out.insert(out.end(), found.begin(), found.end());
         }
+        return true;
+    }
+
+    // The 64-bit loader's [[text]]s (runtime/pc/textplan.h): each module's looked for in its file in
+    // the game's modules/; those that fit their room become patches (patches_), the longer ones the
+    // loader's moves (HK_PC64_TEXTS). False: a module can't be read
+    bool pc64_texts(const std::string &game_dll) {
+        const auto texts = hk::mods::text_patches();
+        std::map<std::string, std::vector<hk::mods::TextPatch>> by_module;   // (lower case)
+        for (const auto &t : texts) {
+            std::string mod = t.module.empty() ? game_dll : t.module;
+            for (char &c : mod) c = (char)std::tolower((unsigned char)c);
+            by_module[mod].push_back(t);
+        }
+        std::vector<hk::pc::TextMove> moves;
+        size_t in_place = 0;
+        for (const auto &[module, list] : by_module) {
+            const std::string path = pc64_program_ + "/modules/" + module;
+            std::string file;
+            if (hk::sys::is_dir(pc64_program_ + "/modules")) {   // (its name as the folder has it)
+                for (const auto &e : std::filesystem::directory_iterator(pc64_program_ + "/modules")) {
+                    std::string n = e.path().filename().string(), low = n;
+                    for (char &c : low) c = (char)std::tolower((unsigned char)c);
+                    if (low == module) {
+                        std::ifstream in(e.path(), std::ios::binary);
+                        file.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+                    }
+                }
+            }
+            hk::pc::PeFile pe;
+            if (file.empty() || !pe.open(file)) {
+                fprintf(stderr, "mods: %s isn't a Windows module (its [[text]]s not looked for)\n", path.c_str());
+                return false;
+            }
+            const hk::pc::TextPlan plan = hk::pc::plan_texts(pe, list, module);
+            for (const std::string &s : plan.said) fprintf(stderr, "mods: %s\n", s.c_str());
+            patches_.insert(patches_.end(), plan.patches.begin(), plan.patches.end());
+            in_place += plan.patches.size();
+            moves.insert(moves.end(), plan.moves.begin(), plan.moves.end());
+        }
+        const std::string list = hk::pc::move_list(moves);
+        std::ofstream(save_ + "/mods-texts.txt", std::ios::trunc) << list;
+        set_env("HK_PC64_TEXTS", list.empty() ? "" : win_path(save_ + "/mods-texts.txt"));
+        if (!texts.empty()) printf("mods: %zu texts: %zu in place, %zu moved\n", texts.size(), in_place, moves.size());
         return true;
     }
 
@@ -2084,7 +2348,8 @@ private:
     // The mods' memory patches and [[rate]]s' patches to the game's process (HK_PC_PATCHES: cabinet.c
     // puts them in place at the program's own addresses; the 32-bit loader's game, in its DLL's)
     bool hand_patches() {
-        // the patches: "ADDRESS ONCE ORIGINAL REPLACE" (hex; "-": no original, a cheat); those in a
+        // the patches: "ADDRESS ONCE ORIGINAL REPLACE" (hex; "-": no original, a cheat; "??" in ORIGINAL a
+        // byte the mod doesn't carry: cabinet.c's hk_patch_unhex, an older DLL leaves the line out); those in a
         // module (the 64-bit loader's) aren't this DLL's
         patches_ = hk::mods::memory_patches();
         for (size_t i = patches_.size(); i-- > 0;)
@@ -2103,10 +2368,12 @@ private:
             return false;
         }
         std::string text;
-        auto hex = [](const std::vector<uint8_t> &b) {
+        auto hex = [](const std::vector<uint8_t> &b, const std::vector<uint8_t> &mask = {}) {
             std::string h;
             char x[3];
-            for (uint8_t v : b) snprintf(x, sizeof x, "%02x", v), h += x;
+            for (size_t k = 0; k < b.size(); k++)
+                if (!mask.empty() && !mask[k]) h += "??";
+                else snprintf(x, sizeof x, "%02x", b[k]), h += x;
             return h.empty() ? std::string("-") : h;
         };
         for (size_t i = 0; i < patches_.size(); i++) {
@@ -2121,7 +2388,7 @@ private:
                                      : rated[i - plain].per_picture   ? " picture"   // (cabinet.c: the rate's share of the float)
                                      : rated[i - plain].between_ticks ? " ticks"
                                                                       : " rate";
-            text += a + hex(p.original) + " " + hex(p.replace) + kind + (p.group >= 0 ? " " + std::to_string(p.group) : "") + "\n";
+            text += a + hex(p.original, p.mask) + " " + hex(p.replace) + kind + (p.group >= 0 ? " " + std::to_string(p.group) : "") + "\n";
         }
         std::ofstream(save_ + "/mods-patches.txt", std::ios::trunc) << text;
         set_env("HK_PC_PATCHES", text.empty() ? "" : win_path(save_ + "/mods-patches.txt"));
@@ -2142,7 +2409,7 @@ private:
 
     // The mods' hooks to the game's process (HK_PC_HOOKS: runtime/pc/hooks.c puts them in as the
     // program is loaded; their operands that follow a setting in the link, hooks_said)
-    bool hand_hooks() {
+    bool hand_hooks(const char *lua_dll = "hiraku-lua32.dll") {
         const auto hooks = hk::mods::hook_specs();
         if (hooks.size() > HK_PC_HOOKS) {
             fprintf(stderr, "mods: %zu hooks; a PC game takes %u\n", hooks.size(), HK_PC_HOOKS);
@@ -2163,12 +2430,15 @@ private:
         const std::string list = hk::pc::game_script_list(scripts_, [&](const std::string &f) { return win_path(f); });
         std::ofstream(save_ + "/mods-scripts.txt", std::ios::trunc) << list;
         set_env("HK_PC_GAME_SCRIPTS", list.empty() ? "" : win_path(save_ + "/mods-scripts.txt"));
-        const std::string lua = bin_dir() + "/pc/hiraku-lua32.dll";
+        const std::string lua = bin_dir() + "/pc/" + lua_dll;
         if (!scripts_.empty() && file_size(lua) == UINT64_MAX) {
             fprintf(stderr, "mods: no %s: the game scripts can't run\n", lua.c_str());
             return false;
         }
         set_env("HK_PC_LUA_DLL", scripts_.empty() ? "" : win_path(lua));
+        // the mods' kept stores (requires "store": runtime/pc/modstore.h), a file a mod in the save folder
+        // (which follows --nvram and the mod set's own saves)
+        set_env("HK_PC_STORE_DIR", scripts_.empty() ? "" : win_path(save_ + "/mod-store"));
         if (!scripts_.empty()) printf("mods: %zu game script%s to the game\n", scripts_.size(), scripts_.size() == 1 ? " goes" : "s go");
         hook_values();
         return true;
@@ -2276,7 +2546,7 @@ private:
     // patch_done: 1 in place, 2 its bytes seen there (a mod that goes in whole waits for all of its:
     // mods::patch_fits)
     void patches_said() {
-        for (size_t i = 0; i < patches_.size(); i++) {
+        for (size_t i = 0; i < patches_.size() && i < sizeof link_->patch_done; i++) {   // (the 64-bit loader's after 256: its log alone)
             if (link_->patch_done[i] && !patch_fit_[i]) {
                 patch_fit_[i] = true;
                 hk::mods::patch_fits(patches_[i]);
@@ -2329,24 +2599,29 @@ private:
     // `before_show`: given before the frame being shown has gone (its frame the next one)
     // --gpu-picture: on for the loader if this window can take it (else said, and the pixels as ever)
     void gpu_picture_start() {
-        if (!gpu_picture_) {
-            const char *e = getenv("HK_PC_GPU_PICTURE");
-            gpu_picture_ = e && *e == '1';
-            if (!gpu_picture_) return;
-        }
+        const char *e = getenv("HK_PC_GPU_PICTURE");
+        const bool asked = gpu_picture_ || (e && *e == '1');
+        // the game's own way (game.toml [pc] gpu_picture = true), unless told not to
+        const bool own = !asked && gpu_default_ && !gpu_no_ && !(e && *e == '0');
+        if (!asked && !own) return;
+#ifndef _WIN32
+        if (own) return;   // (Windows' swap chain only: a game's own way has nothing to say elsewhere)
+#endif
+        gpu_picture_ = true;
+        const std::string how = own ? "this game's way: --no-gpu-picture reads it back as before" : "--gpu-picture";
         std::string why;
         if (!pc64_) why = "only the 64-bit PC games' loader hands its picture over so";
         else if (crt_) why = "not with --single-screen (its picture is made smaller first)";
         else if (!window_) why = "no window";
         else hk::host::window_gpu_picture_possible(why);
         if (!why.empty()) {
-            printf("hiraku-pc: the picture handed over on the GPU (--gpu-picture): not usable here: %s; the pixels as ever\n", why.c_str());
+            printf("hiraku-pc: the picture handed over on the GPU (%s): not usable here: %s; the pixels as ever\n", how.c_str(), why.c_str());
             gpu_off_why_ = why;
             return;
         }
         link_->gpu_pixels = hk::host::gpupic::g_need != 0;   // (from the first picture: before any go)
         link_->gpu_on = 1;
-        printf("hiraku-pc: the picture handed over on the GPU (--gpu-picture): on, from the game's first picture%s\n",
+        printf("hiraku-pc: the picture handed over on the GPU (%s): on, from the game's first picture%s\n", how.c_str(),
                hk::host::gpupic::g_need ? (std::string(" (but the pixels too while these need them: ") +
                                            hk::host::gpupic::need_names(hk::host::gpupic::g_need) + ")").c_str()
                                         : "");
@@ -2470,6 +2745,7 @@ private:
 #ifdef _WIN32
         if (go_event_ && link_->events_open) SetEvent((HANDLE)go_event_);   // (the loader's wait for it ends now)
 #endif
+        go_given_at_ = std::chrono::steady_clock::now();   // (late_picture_line: a hold inside go() shows)
         if (lat_log() && frame_ <= lat_until_)
             fprintf(stderr, "lat: go %u at frame %llu%s, host %u us\n", seq, (unsigned long long)frame_, before_show ? " (before show)" : "",
                     link_->go_host_us);
@@ -2826,6 +3102,17 @@ private:
         if (lat)
             fprintf(stderr, "lat: show frame %llu, picture %u%s, host %u us, back from the window %u us\n", (unsigned long long)frame_,
                     shown_seq_, repeating_ ? " (again)" : "", lat_t0, host_us(std::chrono::steady_clock::now()));
+        // (a test switch, HK_PC_TICKER_LOG=1: the text display_text() gives a real board's ticker and the
+        // window's title, at each change, the first 20,000)
+        if (static const bool tl = getenv("HK_PC_TICKER_LOG") != nullptr; tl) {
+            static std::string was;
+            static int said = 0;
+            if (std::string d = display_text(); d != was && said < 20000) {
+                said++;
+                fprintf(stderr, "hiraku-pc: frame %llu: the ticker reads \"%s\"\n", (unsigned long long)frame_, d.c_str());
+                was = d;
+            }
+        }
         // GOLD's, DJ TROOPERS' and EMPRESS's monitor check (the operator's output mode, else the
         // start-up's measurement), as the DLL set it up and as their charts are read: the rate it gives them
         if (const uint32_t mc = link_->monitor_check; mc != monitor_check_) {
@@ -3015,13 +3302,39 @@ private:
     bool game_running() { return process_.running(); }
     void stop_game() { process_.stop(); }
 
+    // the run's clock as the game starts, for the loader's lines (runtime/pc64/inspect.c: its hold-ups at
+    // the run's second, as this report's list has them)
+    void run_ms_env() {
+        set_env("HK_PC_RUN_MS", std::to_string((long long)std::chrono::duration_cast<std::chrono::milliseconds>(
+                                                   std::chrono::steady_clock::now() - run_start_).count()));
+        set_env("HK_PC_RUN_US", std::to_string(host_us(run_start_)));   // (the run's start on the link's clock: go_host_us)
+    }
 #ifdef _WIN32
     bool start_game() {
         std::vector<std::string> cmd = {win_path(run_prog_ + "/" + exe_)};
         std::string dir = win_path(run_prog_);
-        if (pc64_) cmd = {win_path(loader_), win_path(contents_), exe_}, dir = win_path(save_ + "/run");
+        if (pc64_) cmd = {win_path(loader_), win_path(pc64_program_), exe_}, dir = win_path(save_ + "/run");
         if (pc32_) cmd.push_back("."), dir = win_path(save_ + "/run");   // the loader's game folder: run/, AVS2's root
-        if (process_.start(cmd, dir)) return true;
+        run_ms_env();
+        // HK_PC_GAME_PRIORITY: the game's process given hiraku-pc's own priority class (above normal
+        // unless --normal-priority), where Windows would start it at normal: by default the 64-bit
+        // loader's games; =0 none (as before 2026-12), =1 the 32-bit games too
+        static const char *gp = getenv("HK_PC_GAME_PRIORITY");
+        const int gp_mode = gp && *gp ? atoi(gp) : -1;
+        const bool same_class = gp_mode == 1 || (gp_mode != 0 && pc64_);
+        process_.set_priority_class(same_class ? GetPriorityClass(GetCurrentProcess()) : 0);
+        if (process_.start(cmd, dir)) {
+            auto name = [](unsigned long c) {
+                return c == IDLE_PRIORITY_CLASS ? "idle" : c == BELOW_NORMAL_PRIORITY_CLASS ? "below normal" : c == NORMAL_PRIORITY_CLASS ? "normal"
+                       : c == ABOVE_NORMAL_PRIORITY_CLASS ? "above normal" : c == HIGH_PRIORITY_CLASS ? "high"
+                       : c == REALTIME_PRIORITY_CLASS ? "realtime" : "not known";
+            };
+            printf("hiraku-pc: the game's process at priority class %s (%s)\n", name(process_.priority_class()),
+                   same_class ? "hiraku-pc's own; HK_PC_GAME_PRIORITY=0: Windows' own"
+                   : pc64_    ? "Windows' own: HK_PC_GAME_PRIORITY=0"
+                              : "Windows' own; HK_PC_GAME_PRIORITY=1: hiraku-pc's");
+            return true;
+        }
         fprintf(stderr, "hiraku-pc: can't start %s (error %lu)\n", cmd[0].c_str(), GetLastError());
         return false;
     }
@@ -3185,6 +3498,7 @@ private:
         fflush(stdout);
     }
     bool start_game() {
+        run_ms_env();
         static bool movies_checked;
         if (family_ == "iidx" && !(pc64_ || pc32_) && !movies_checked) {
             movies_checked = true;
@@ -3209,7 +3523,7 @@ private:
             }
             if (r != 0) fprintf(stderr, "hiraku-pc: wineboot said %d\n", r);
         }
-        const std::string exe_path = pc64_ ? loader_ : run_prog_ + "/" + exe_, game_dir = pc32_ ? "." : win_path(contents_);
+        const std::string exe_path = pc64_ ? loader_ : run_prog_ + "/" + exe_, game_dir = pc32_ ? "." : win_path(pc64_ ? pc64_program_ : contents_);
         // The program and the folder it starts in are given to Wine by this machine's names, which Wine
         // reads in the locale's letters: where they have letters outside ASCII they go through the links
         // too (gamepath.h), the program by its Windows name and the folder by its path under Wine's own
@@ -3316,7 +3630,9 @@ private:
     int tt_frac_[2] = {};             // turntable_add's counts not yet a whole step
     bool crt_ = false;                // --single-screen: the 64-bit loader's single-screen mode
     std::string market_;              // --market: the 64-bit loader's HK_PC64_MARKET
+    bool cameras_ = false;            // --cameras: the 64-bit loader's HK_PC64_CAMERA
     std::string contents_, loader_;   // its game folder, hiraku-pc64.exe (contents_: the 32-bit one's too)
+    std::string pc64_program_;        // the 64-bit one's program folder (modules/, prop/): contents_, or machine.txt's program=
     hk::EaOptions ea_;
     std::unique_ptr<hk::ea::Server> server_;
     hk::ea::RelayServer relay_;
@@ -3341,12 +3657,14 @@ private:
     uint32_t msg_seen_ = 0, script_said_[HK_PC_SCRIPTS] = {};
     uint8_t hook_said_[HK_PC_HOOKS] = {};
     int32_t hook_value_[HK_PC_HOOKS] = {};
-    bool mods_pc64_ = false;   // (mod_for: the game's loader is the 64-bit one, which has no hooks yet)
+    bool mods_pc64_ = false;   // (mod_for: the game's loader is the 64-bit one: its registers, its capabilities)
     bool ahead_ = false;   // --game-ahead
     // --gpu-picture (host/gpupicture.h, link.h v17): asked for; the loader's textures opened (their
     // set: the link's gpu_ready then); the texture of the last picture shown (-1: its pixels); what was
     // said once; the frames shown each way; the loader's copy and wait for each texture's picture (ms)
     bool gpu_picture_ = false, gpu_open_ = false, gpu_said_off_ = false;
+    bool gpu_default_ = false;   // the game's game.toml: [pc] gpu_picture = true
+    bool gpu_no_ = false;        // --no-gpu-picture
     uint32_t gpu_gen_seen_ = 0;
     int last_gpu_ = -1, gpu_this_ = -1;
     // link.h v19's events (Windows; null: none), and how each picture was noticed (noticed_[how]: 0 by
@@ -3361,6 +3679,7 @@ private:
     bool sound_on_ = false;
     uint32_t sound_base_ = 0;   // sound_for()
     std::chrono::steady_clock::time_point go_at_{};
+    std::chrono::steady_clock::time_point go_given_at_{};   // go(): its frame_go given and the loader's event set
     std::vector<float> go_to_shell_, pad_read_, drawn_;   // ms, per picture (report)
     std::vector<float> rb_get_, rb_copy_, go_wait_, own_draw_;   // ... the 64-bit loader's parts of it
     std::vector<float> rate_pics_;                          // ... the last 120 at the rate set (picture_ms)
@@ -3401,7 +3720,24 @@ private:
     // frames shown again while the game's sound plays, its pictures for them still to come (run());
     // at most MAX_OWED (half a second at 60 Hz)
     static constexpr int MAX_OWED = 30;
+    // The most frames owed before a hold-up counts as the game's own pause (owed_ above it: nothing made
+    // up). A 64-bit PC game's: 100 ms. Its hold-ups at a scene change (the next screen's pictures
+    // loaded: on a cabinet 13 to 330 frames at 120 Hz, in clusters) are the game's own and its own
+    // cabinet shows them as a pause, then the next screen's animation from its start; made up, that
+    // animation's first frames were drawn and never shown (a jump after the wait) and the catch-up's
+    // own drawing made the wait longer. A moment's hold-up in a song (a cabinet's: 8 frames in four)
+    // is still made up, the notes kept with the music. The other games: half a second, as before.
+    // HK_PC_OWED_MS=N: N milliseconds for any game
+    double owed_ms() const {   // (-1: the other games' MAX_OWED)
+        static const double ms = getenv("HK_PC_OWED_MS") ? atof(getenv("HK_PC_OWED_MS")) : -1;
+        return ms >= 0 ? ms : pc64_ ? 100.0 : -1;
+    }
+    double owed_limit() const {
+        const double ms = owed_ms();
+        return ms >= 0 ? ms * ghz() / 1000.0 : MAX_OWED * std::max(1.0, ghz() / cab_hz());
+    }
     int owed_ = 0;
+    bool in_pause_ = false;   // frames owed past MAX_OWED: a pause, nothing owed until the next picture
     bool slow_said_ = false;   // (the frame loop: the game not keeping its rate, said once)
     int slow_run_ = 0;         // ... its pictures shown while owed since the last one made up
     uint64_t made_up_ = 0, not_made_up_ = 0;
@@ -3409,8 +3745,67 @@ private:
     bool frame_sound_ahead_ = false;                  // this frame's share given ahead of its late picture
     uint64_t not_made_up_rate_ = 0;   // ... of them at a mod's [[rate]] (in a song: the report says so)
     // the game's hold-ups, for the report: from the second `t` of the run, `n` frames shown again
-    struct LateRun { double t; uint64_t first, last; uint32_t n; };
+    struct LateRun { double t; uint64_t first, last; uint32_t n, made = 0; };   // made: its frames made up after it
     std::vector<LateRun> late_runs_;
+    // The log's account of a moment's hold-up once the game's sound has started (a run of 1-12 frames
+    // shown again, not a pause): when its picture came, where its time went - the shell's go to the
+    // picture, the loader's go seen to the picture (its controls read, the GPU's copy and wait), so
+    // how late the loader saw its go -, and the time since the one before (late_gaps_: the exit line)
+    static constexpr int GAP_BINS = 12;
+    size_t late_line_run_ = 0;     // late_runs_' size when the last one was looked at
+    double late_last_t_ = -1;      // the last short one's second
+    uint64_t late_short_ = 0, late_go_seen_ = 0, late_own_ = 0;   // short ones; by where their time went
+    uint64_t late_measured_ = 0;   // ... of them, their go's lateness measured by the loader (link.h v21)
+    uint64_t late_gaps_[GAP_BINS] = {};
+    unsigned late_said_ = 0;
+    static int gap_bin(double s) {
+        static const double edge[GAP_BINS - 1] = {1, 2, 2.5, 3, 3.5, 5, 5.5, 6, 8, 10, 20};
+        int i = 0;
+        while (i < GAP_BINS - 1 && s >= edge[i]) i++;
+        return i;
+    }
+    void late_picture_line(uint32_t seq, std::chrono::steady_clock::time_point now) {
+        // (HK_PC_SLOW_PICTURE_MS=N, a test switch: every picture the loader took N ms or more over, from
+        // its go seen; the first 2000)
+        static const double slow_ms = getenv("HK_PC_SLOW_PICTURE_MS") ? atof(getenv("HK_PC_SLOW_PICTURE_MS")) : 0;
+        const double drawn = link_->drawn_us / 1000.0, go_ms = go_at_ == std::chrono::steady_clock::time_point{} ? -1
+                                                         : std::chrono::duration<double, std::milli>(now - go_at_).count();
+        const double t = std::chrono::duration<double>(now - run_start_).count();
+        static unsigned slow_said;
+        if (slow_ms > 0 && drawn >= slow_ms && slow_said < 2000) {
+            slow_said++;
+            fprintf(stderr, "hiraku-pc: picture %u at %.3f s: %.2f ms from its go seen (the shell's go %.2f ms ago), its controls read at %.2f, "
+                    "the GPU's copy %.2f + wait %.2f ms; its wait for that go %.2f ms\n", seq, t, drawn, go_ms, link_->pad_read_us / 1000.0,
+                    link_->gpu_copy_us / 1000.0, link_->gpu_wait_us / 1000.0, link_->go_wait_us / 1000.0);
+        }
+        if (late_runs_.size() == late_line_run_ || in_pause_ || owed_ <= 0 || !sound_on_) return;
+        late_line_run_ = late_runs_.size();
+        const LateRun &r = late_runs_.back();
+        if (r.n > 12) return;
+        late_short_++;
+        const double gap = late_last_t_ >= 0 ? r.t - late_last_t_ : -1;
+        if (gap >= 0) late_gaps_[gap_bin(gap)]++;
+        late_last_t_ = r.t;
+        // (the loader saw its go this long after it was given: measured by the 64-bit loader on this
+        // clock (link.h v21: the go for this picture, seq - 1); else the shell's go to here, less the
+        // loader's go seen to its picture, which "now" being the main loop's top can put a frame off)
+        const bool measured = link_->go_late_seq == seq - 1 && link_->go_late_seq && link_->go_seen_late_us != 0xffffffffu;
+        const double seen_late = measured ? link_->go_seen_late_us / 1000.0 : go_ms >= 0 ? go_ms - drawn : -1;
+        (seen_late > drawn ? late_go_seen_ : late_own_)++;
+        if (measured) late_measured_++;
+        const double give_ms = go_at_ == std::chrono::steady_clock::time_point{} || go_given_at_ < go_at_ ? -1
+                                   : std::chrono::duration<double, std::milli>(go_given_at_ - go_at_).count();
+        if (late_said_ >= (hk::logall::on() ? (unsigned)hk::logall::kMost : 200u)) return;
+        late_said_++;
+        char g[48] = "";
+        if (gap >= 0) snprintf(g, sizeof g, "; %.2f s after the one before", gap);
+        printf("hiraku-pc: the game late at %.3f s (frame %llu): %u frame%s shown again; its picture %u came %.2f ms after its go was "
+               "given (the go took %.2f ms to give), %.2f ms after the loader saw that go (its controls read at %.2f ms, on the GPU its copy "
+               "%.2f + wait %.2f ms), its go seen %.2f ms late (%s); it had waited %.2f ms for that go%s\n", r.t, (unsigned long long)frame_, r.n,
+               r.n == 1 ? "" : "s", seq, go_ms, give_ms, drawn, link_->pad_read_us / 1000.0, link_->gpu_copy_us / 1000.0,
+               link_->gpu_wait_us / 1000.0, seen_late, measured ? "measured" : "inferred", link_->go_wait_us / 1000.0, g);
+        fflush(stdout);
+    }
     const std::chrono::steady_clock::time_point run_start_ = std::chrono::steady_clock::now();
     uint64_t tick_ = 0;    // the game's time in its frames (ghz())
     // ghz() and where it last changed (a [[rate]]): the tick, the time and the sound samples then

@@ -36,8 +36,20 @@
 namespace hk::host::dxgi {
 
 // The swap chain on the window (an HWND) at its size in pixels, OpenGL's context current; false
-// (with why) if it can't be: OpenGL's swap then, as before
-bool start(void *hwnd, int w, int h, std::string &why);
+// (with why) if it can't be: OpenGL's swap then, as before. gl_hwnd: the window OpenGL's context is
+// current on, when that isn't `hwnd` (a hidden window of its own: on an AMD card, or HK_GL_OWN_WINDOW,
+// window.cpp's open_gl); null: `hwnd`
+bool start(void *hwnd, int w, int h, std::string &why, void *gl_hwnd = nullptr);
+// start()'s last refusal was Windows' E_ACCESSDENIED on making the swap chain: something else
+// presents to the window already (an AMD driver's OpenGL Triple Buffering does, from OpenGL set up
+// on it)
+bool refused_access();
+// OpenGL's vendor or renderer is AMD's (ATI Technologies, AMD, Radeon); OpenGL's context current
+// (its glGetString found through SDL_GL_GetProcAddress: it can be asked before start())
+bool gl_amd();
+// DXGI lists an AMD graphics card (vendor 0x1002, not a software adapter); false when DXGI can't be
+// asked. No OpenGL needed: asked before OpenGL's context is made
+bool amd_adapter();
 bool on();
 // OpenGL's framebuffer for the window's picture (0 when off: the window's own)
 unsigned fbo();
@@ -63,6 +75,7 @@ void settle();   // wait until every queued picture has been presented (or left 
 // present number (0: left out, or given up at a resize)
 struct Went {
     uint32_t ticket, id;
+    int64_t late_ns = 0;   // presented so long after its time (display pacing's log)
 };
 size_t went(Went *out, size_t max);
 

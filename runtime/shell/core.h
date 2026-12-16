@@ -216,6 +216,19 @@ public:
     // whose answers depend on the game (the PC games' 64-bit loader has no hooks yet)
     virtual void mod_for(const std::string &root, const std::string &game) { (void)root, (void)game; }
 
+    // How many times the game has read its controls since it started, where the core can tell: a PC
+    // game's polls of its board (link.h's game_alive), 0 while it hasn't yet (coins put in before its
+    // first read are taken for the count it starts from, and lost). -1 where the core can't tell (an
+    // emulated machine's controls are memory it reads from its first frame). Mods' scripts:
+    // hk.controls_read() (docs/MODS.md, "Pressing the game's controls")
+    virtual int64_t controls_read() const { return -1; }
+
+    // --smooth-motion: whether render_between can give in-between pictures for this game at all. false
+    // where it never will (a PC game whose drawing the core doesn't replay): display pacing then holds
+    // each frame for its whole refreshes where the game's rate fits the display, rather than run the
+    // game at its exact rate with nothing to show between its frames (host/pacing.h set_no_in_between)
+    virtual bool makes_in_between() const { return true; }
+
     // New virtual functions go here, after the others: cores are also built in separate trees (the
     // Python core's), and one built against an older copy of this class keeps the ones it knows in
     // their places rather than a shifted table.

@@ -6,6 +6,9 @@
 //
 //   hiraku-pc64.exe CONTENTS [GAME.dll]     CONTENTS: the game's folder (modules/, prop/, data)
 //
+// HK_PC64_DATA_ROOT: the folder whose data the game uses (its data mounts and the reads that fall back
+// to the game's folder), when it isn't CONTENTS: an older version's program folder (modules/, prop/)
+// on a later installed version's contents folder. Without it, CONTENTS holds both
 // HK_PC64_EA: e-AMUSEMENT's services URL (http://a.b.c.d:port/), in place of ea3-config's (or
 // HK_PC_EA's a.b.c.d:port, hiraku-pc's server)
 // HK_PC64_LOG: the loader's log file (else stderr); AVS2's own log goes to the same place
@@ -288,6 +291,35 @@ static void text(prop_t p, const char *path, char *out, size_t n) {
     property_node_refer(p, NULL, path, NODE_STR, out, (uint32_t)n);
 }
 
+// avs-config's mount table (fs/mounttable/vfs#N: dst, src) as a cabinet's drive may have it: the
+// cabinet's own folders (/dev/raw, /dev/nvram) at the absolute path of its contents folder
+// ("X:/.../contents/dev/raw": an older version's prop seen so) instead of relative to AVS2's root.
+// Such a source is made relative ("dev/raw"), so the cabinet's folders are the save folder's, as the
+// relative ones are; other sources (".", "e:/", the network's) are left as they are
+#define NODE_ATTR 46
+static void local_mounts(prop_t config) {
+    for (int i = 0; i < 32; i++) {
+        char path[64], src[MAX_PATH], dst[64];
+        snprintf(path, sizeof path, "/config/fs/mounttable/vfs#%d", i);
+        node_t vfs = property_search(config, NULL, path);
+        if (!vfs) break;
+        src[0] = dst[0] = 0;
+        if (property_node_refer(config, vfs, "src@", NODE_ATTR, src, sizeof src) < 0 || !src[0]) continue;
+        property_node_refer(config, vfs, "dst@", NODE_ATTR, dst, sizeof dst);
+        const int absolute = isalpha((unsigned char)src[0]) && src[1] == ':';
+        const char *in = NULL;
+        for (const char *p = src; absolute && *p; p++)
+            if (!_strnicmp(p, "contents", 8) && (p == src || p[-1] == '/' || p[-1] == '\\') && (p[8] == '/' || p[8] == '\\'))
+                in = p + 9;
+        if (!in || !*in) continue;
+        char rel[MAX_PATH];
+        snprintf(rel, sizeof rel, "%s", in);
+        drop(config, vfs, "src@");
+        property_node_create(config, vfs, NODE_ATTR, "src@", rel);
+        pc64_log("avs-config: %s mounted from the cabinet's contents folder's %s, here the save folder's", dst[0] ? dst : "a folder", rel);
+    }
+}
+
 // Two files with the same bytes
 static int same_file(const char *a, const char *b) {
     WIN32_FILE_ATTRIBUTE_DATA x, y;
@@ -395,6 +427,19 @@ int main(int argc, char **argv) {
         return 2;
     }
     SetDllDirectoryA(modules);
+    // HK_PC64_DATA_ROOT: the data from another contents folder (only read), the program from CONTENTS
+    char data_root[MAX_PATH];
+    const char *other_data = getenv("HK_PC64_DATA_ROOT");
+    snprintf(data_root, sizeof data_root, "%s", contents);
+    if (other_data && *other_data) {
+        GetFullPathNameA(other_data, sizeof data_root, data_root, NULL);
+        if (GetFileAttributesA(data_root) == INVALID_FILE_ATTRIBUTES) {
+            pc64_log("no %s: the data's folder isn't there", data_root);
+            return 2;
+        }
+        pc64_log("the program from %s, the data from %s", contents, data_root);
+    }
+    const int data_apart = _stricmp(data_root, contents) != 0;
     // HK_PC64_SAVE: the run in that folder, the game's own only read (files.c)
     const char *save = getenv("HK_PC64_SAVE");
     if (save) {
@@ -445,7 +490,9 @@ int main(int argc, char **argv) {
     property_node_create(config, root, NODE_BOOL, "/sntp/ea_on", 0);
     drop(config, root, "/log/level");
     property_node_create(config, root, NODE_STR, "/log/level", "misc");
+    local_mounts(config);
     const size_t heap = 0x20000000;   // spice2x's for this cabinet
+    pc64_clock_before_boot();   // clock.c: whether the backup's store is there before AVS2 mounts it
     avs_boot(root, malloc(heap), heap, NULL, (void *)avs_log, NULL);
 
     // The cabinet's settings start as its defaults
@@ -463,10 +510,16 @@ int main(int argc, char **argv) {
     // own dummy-camera path, and WASAPI is the sound path runtime/pc64/sound.c answers. CONNECT_IO
     // and CONNECT_ICCA are left alone: the board and the reader stay "connected", answered by the
     // stand-ins. Set before the game's DLL is loaded, for this game only
+    // HK_PC64_CAMERA=1 (hiraku-pc's --cameras): the cabinet's two cameras are there, the game's own
+    // camera path is left on. Its boot then waits for both and stops with its I/O error when one is
+    // missing, as on the cabinet: only for a cabinet that has them
     if (pc64_game_is_iidx()) {
-        SetEnvironmentVariableA("CONNECT_CAMERA", "0");
+        const char *cam = getenv("HK_PC64_CAMERA");
+        const int cameras = cam && *cam == '1';
+        if (!cameras) SetEnvironmentVariableA("CONNECT_CAMERA", "0");
         SetEnvironmentVariableA("SOUND_OUTPUT_DEVICE", "wasapi");
-        pc64_log("a 64-bit PC IIDX: its switches set for this run: CONNECT_CAMERA=0, SOUND_OUTPUT_DEVICE=wasapi");
+        pc64_log("a 64-bit PC IIDX: its switches set for this run: %sSOUND_OUTPUT_DEVICE=wasapi%s", cameras ? "" : "CONNECT_CAMERA=0, ",
+                 cameras ? "; its cameras left on (--cameras): the game looks for the cabinet's two" : "");
     }
     say_game_dll(game_dll, modules);
     HMODULE game = LoadLibraryA(game_dll);
@@ -476,7 +529,9 @@ int main(int argc, char **argv) {
         say_missing(game_dll, error, modules);
         return 2;
     }
-    pc64_files_install(game, save ? contents : NULL);
+    pc64_files_install(game, save || data_apart ? data_root : NULL, contents);
+    pc64_fonts_install(game);   // fonts.c: the game's own fonts found on a Windows that isn't Japanese
+    pc64_glyphs_install(game);   // glyphs.c: the mods' fallback faces for letters the game's lack (none: nothing hooked)
     if (pc64_game_is_iidx()) pc64_clock_install(game);   // a 64-bit PC IIDX's clock record, first-boot TEST (clock.c)
     pc64_display_install(game);
     if (pc64_game_is_iidx()) pc64_afp_names_install();   // the music select's picture names (display.c)
@@ -492,6 +547,8 @@ int main(int argc, char **argv) {
     pc64_crt_install(game);
     pc64_songs_install(game);
     pc64_patches_install(game);
+    pc64_texts_install(game);   // texts.c: the mods' longer texts moved (the others are patches)
+    pc64_hooks_install(game);   // hooks.c: the mods' [[hook]]s and game scripts (none: nothing added), after their patches
     pc64_inspect_install(game);
     pc64_waits_install(game);   // waits.c: the game's own frame limiter off; the wait accounting when the frame log is on
     pc64_netlog_install(core, game);
@@ -510,9 +567,21 @@ int main(int argc, char **argv) {
     text(e, "/ea3/id/softid", softid, sizeof softid);
     text(e, "/ea3/id/hardid", hardid, sizeof hardid);
     text(e, "/ea3/id/accountid", account, sizeof account);
-    // HK_PC64_PCBID: the cabinet's own PCB ID (20 hex digits: hiraku-pc's -p) in place of ea3-config's
+    // HK_PC64_PCBID: the cabinet's own PCB ID (20 hex digits: hiraku-pc's -p) in place of ea3-config's,
+    // in the config itself: ea3_boot takes the calls' PCB ID (srcid) and sets system_id again from
+    // /ea3/id/pcbid, so the environment alone wasn't enough (the calls went out as ea3-config's).
+    // Without it, ea3-config's own, as before
     const char *own_id = getenv("HK_PC64_PCBID");
-    if (own_id && strlen(own_id) == 20) snprintf(pcbid, sizeof pcbid, "%s", own_id);
+    if (own_id && strlen(own_id) == 20 && strspn(own_id, "0123456789ABCDEFabcdef") == 20) {
+        snprintf(pcbid, sizeof pcbid, "%s", own_id);
+        node_t id = property_search(e, NULL, "/ea3/id");
+        if (id) {
+            drop(e, id, "pcbid");
+            property_node_create(e, id, NODE_STR, "pcbid", pcbid);
+        } else
+            property_node_create(e, NULL, NODE_STR, "/ea3/id/pcbid", pcbid);
+        pc64_log("PCB ID: the cabinet's own (hiraku-pc's -p) in place of ea3-config's");   // (never the ID itself)
+    }
     // HK_PC64_MARKET: the cabinet's market (dest: J Japan, A Asia, K Korea, U the USA) in place of
     // ea3-config's. The game writes a mark of its market (dev/raw/X.dest) at its first start and
     // won't start as another while one is there (dll_entry_init): the others' put aside
@@ -525,6 +594,24 @@ int main(int argc, char **argv) {
         drop(e, soft, "dest");
         property_node_create(e, soft, NODE_STR, "dest", dest);
         pc64_log("market %s (HIRAKU's setting)", dest);
+    }
+    // HK_PC64_SOFT: the program's own soft ID, MODEL:DEST:SPEC:REV:EXT (machine.txt's soft=: an
+    // update's, whose prop has no ea3-config of its own, only its bootstrap's codes): its spec, rev
+    // and release date code in place of ea3-config's, in the config as the calls send them (the
+    // model is the same; the market is HK_PC64_MARKET's)
+    const char *own_soft = getenv("HK_PC64_SOFT");
+    char s_model[8] = "", s_dest[4] = "", s_spec[4] = "", s_rev[4] = "", s_ext[16] = "";
+    if (own_soft && sscanf(own_soft, "%7[^:]:%3[^:]:%3[^:]:%3[^:]:%15s", s_model, s_dest, s_spec, s_rev, s_ext) == 5 &&
+        !strcmp(s_model, model) && strlen(s_ext) == 10 && strspn(s_ext, "0123456789") == 10) {
+        node_t soft = property_search(e, NULL, "/ea3/soft");
+        const struct { char *mine; size_t size; const char *own, *name; } parts[] = {
+            {spec, sizeof spec, s_spec, "spec"}, {rev, sizeof rev, s_rev, "rev"}, {ext, sizeof ext, s_ext, "ext"}};
+        for (size_t i = 0; i < sizeof parts / sizeof parts[0]; i++) {
+            snprintf(parts[i].mine, parts[i].size, "%s", parts[i].own);
+            drop(e, soft, parts[i].name);
+            property_node_create(e, soft, NODE_STR, parts[i].name, parts[i].mine);
+        }
+        pc64_log("soft ID %s:%s:%s:%s:%s (the program's own, machine.txt's soft=)", model, dest, spec, rev, ext);
     }
     if (dest[0] && !dest[1] && strchr("JAKU", dest[0]))
         for (const char *c = "jaku"; *c; c++) {
@@ -582,14 +669,18 @@ int main(int argc, char **argv) {
     }
     if (url) {
         node_t network = property_search(e, NULL, "/ea3/network");
-        drop(e, network, "services");
-        property_node_create(e, network, NODE_STR, "services", url);
+        if (network) {
+            drop(e, network, "services");
+            property_node_create(e, network, NODE_STR, "services", url);
+        } else   // (a config without the node: made, so no default of the library's is used)
+            property_node_create(e, NULL, NODE_STR, "/ea3/network/services", url);
         pc64_log("e-AMUSEMENT at %s", url);
     }
     ea3_boot(property_search(e, NULL, "/ea3"));
     pc64_script_start();
     const DWORD main_at = GetTickCount();
     int r = entry_main();
+    pc64_hooks_exit();   // (the mods' kept stores written now: hooks.c)
     unsigned long miss_err = 0;
     const char *miss = pc64_files_last_miss(&miss_err);
     // a game that stopped within its first minute: each time that was a file missing from its data (the

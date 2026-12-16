@@ -70,6 +70,15 @@ the new files in and starts the launcher again. It never touches `dumps/`, `user
 **Help > Check for updates** looks again at any time. `user/update.log` keeps a line per update.
 A checkout or a build by hand has no `VERSION` file and doesn't offer updates: use git.
 
+**Beta versions.** Options > Settings, under **Get beta versions** (off at first): new features go
+out first as beta versions (`1.1.0 beta 1`, `1.1.0 beta 2`, ...), less tested than the stable
+releases, and only those who turn this on are offered them. With it on, the launcher offers the
+highest version there is, beta or stable: once 1.1.0 itself comes out, a 1.1.0 beta is updated to
+it. Turning it off never takes you back: the beta you have stays until a stable release higher
+than it comes out, which is then offered as usual. To go back sooner, unpack a stable release's
+package over HIRAKU's folder (your games, saves and settings stay). Changing it looks again at
+once; the games' own notice follows the same choice.
+
 The new files are first copied into `update-new/`, beside the old ones. Then each old file goes
 to `update-old/` and the new one into its place, which takes a moment; a file that can't be
 moved (still in use) sends everything back, and the launcher says the update didn't go in. The
@@ -302,6 +311,27 @@ royale's **Interlacing - Toggle**, or set Lola's **Console timing** to 0 (auto).
 - If OpenGL 3.3 isn't available, the game says so and shows sharp pixels.
 - The shaders themselves: `shaders/README.md`.
 
+**Windows and the graphics driver:** OpenGL draws the picture and a DXGI flip-model swap chain
+shows it (the log's `video: presented through a DXGI flip-model swap chain`). Where the swap chain
+can't be made, the game falls back to OpenGL's own swap and the log says why. On an AMD card,
+Radeon Software's "OpenGL Triple Buffering" seems to take over a window OpenGL is set up on (a
+player's logs; not seen on hardware of ours), and Windows then refuses the swap chain (`0x80070005`): in full screen the picture can stay black, each
+picture takes much longer to draw, and the game crashed in the driver on its way out. Turn the
+setting off for HIRAKU (Radeon Software > Gaming > Graphics > Advanced). Two things go with it:
+- On an AMD card whose OpenGL is AMD's, the game sets OpenGL up on a hidden window of its own by
+  itself, and the game's window gets only the swap chain, so the driver has nothing of OpenGL's to
+  take over there (the log's `video: an AMD card: OpenGL on a window of its own`). Other cards
+  are left as they were. `HK_GL_OWN_WINDOW=0` turns it off; `HK_GL_OWN_WINDOW=1` does it on any
+  card. Where the swap chain still can't be made, the game's window is made again with OpenGL on
+  it and the game goes on with OpenGL's own swap. Not used with a window for each monitor (the
+  second window shows its picture with OpenGL). One player's AMD card gave a picture this way,
+  Triple Buffering on, with `HK_GL_OWN_WINDOW=1`; the automatic choice itself hasn't run on an
+  AMD card yet.
+- When the swap chain was refused that way on an AMD card, the game leaves its windows for Windows
+  to close when the program ends, rather than close them itself: the driver crashed on the
+  messages that closing them sends. The log says `window: the windows are left for Windows to
+  close`. `HK_WINDOW_CLOSE_PLAIN=1` closes them as before, to compare.
+
 ## Controllers
 
 Joysticks are opened at start and when plugged in. The console lists them as `joy0`, `joy1` and so on.
@@ -330,7 +360,7 @@ By hand: write a bindings file and pass `--bindings FILE`. See `docs/bindings-bm
 A real e-AMUSEMENT card reader can stand in for the cabinet's: a card held to it becomes that player's card in the game and is put to the game's reader, and its 10-key is the game's. That works in pop'n music 9–14 (one reader, player 1's) and in GuitarFreaks and DrumMania with their card units (`--npu`). A card's number is its 16 hex digits. A pop'n card is the save folder's `cards/NUMBER.bin` or IC card NUMBER, as `-card0` would make it; a 573 card unit's is `cards/NUMBER.bin`. Set the readers in the launcher's **Settings > e-AMUSEMENT > Card readers**, or give the options yourself (`runtime/host/readers.h`), as spice2x spells them:
 
 - `--reader PATH`: a Konami e-AMUSEMENT reader (the ICCA/ICCB/ICCC readers spice2x's `-reader` drives) on a USB-serial adapter. Use its `/dev/serial/by-id/...` name, which stays the same whichever socket it's in. A second `--reader` is player 2's. Serial ports belong to the `uucp` group on Arch and CachyOS (`dialout` elsewhere): `sudo usermod -aG uucp $USER`, then log in again. The reader's 00 key is Enter in games whose 10-key has no 00.
-- `--scard`: NFC readers such as the ACR122U, through PC/SC. Needs `pcsc-lite` and `ccid`, and the service running: `systemctl enable --now pcscd.socket`. If the kernel's `pn533_usb` driver takes the ACR122U first, blacklist it (`echo "blacklist pn533_usb" | sudo tee /etc/modprobe.d/no-pn533.conf`). A card that isn't an e-AMUSEMENT PASS (FeliCa, a phone) gets an `E00401…` number, as spice2x's `-scardfix` does.
+- `--scard`: NFC readers such as the ACR122U, through PC/SC. Needs `pcsc-lite` and `ccid`, and the service running: `systemctl enable --now pcscd.socket`. If the kernel's `pn533_usb` driver takes the ACR122U first, blacklist it (`echo "blacklist pn533_usb" | sudo tee /etc/modprobe.d/no-pn533.conf`). A card that isn't an e-AMUSEMENT PASS (FeliCa, a phone) gets an `E00401…` number, as spice2x's `-scardfix` does. The 64-bit PC games take FeliCa cards themselves: any reader's FeliCa number reaches them as it was read, so a server outside HIRAKU finds the card's player as it does from the cabinet's own program (`HK_READER_FELICA=fix`: made `E00401…` for them too). HIRAKU's own server keeps a FeliCa card by its `E00401…` number either way, so the card is one player in every game.
 - `--cardio`: cardio readers (USB HID), read through `/dev/hidraw*`, which only root can open by default. A udev rule lets you: `/etc/udev/rules.d/70-cardio.rules` with `KERNEL=="hidraw*", ATTRS{idVendor}=="VVVV", ATTRS{idProduct}=="PPPP", TAG+="uaccess"` (the reader's IDs: `lsusb`). On Windows the readers are found through Windows' HID calls, with nothing to set up.
 
 The first reader of each kind is player 1's, the second player 2's. A card held to the reader is read once (it stays read for 3 s), and a card the game already holds has to be taken back (Insert, the card button) before another goes in.
@@ -493,6 +523,21 @@ exclusive mode or a real ASIO driver's control panel.
 
 `--mame-sound` keeps MAME's sound, for comparing with it: the regress cases use it.
 
+**System 573 and Twinkle: movies at the cabinet's pace** (the default; `--mame-mdec` turns it off).
+The games' movies are decoded by the PlayStation's movie decoder (the MDEC), and a game shows each
+picture once it is decoded. MAME hands every decoded piece back in the same short time, whatever
+its size: about twice as fast as the decoder was designed to work (9,000 macroblocks a second, 30
+pictures of 320x240 at most). The opening movies of the analog 573 games (DDR 2ndMIX, Dancing
+Stage, GuitarFreaks 2ndMIX...) then ran at 20 pictures a second instead of 15 and ended 3 to 4
+seconds before their CD music. HIRAKU gives each piece the time its size takes at the design
+rate: the movies play at 15 pictures a second and end with the music (DDR 2ndMIX's title flash
+lands on the music's last beat, half a second later). DDR 3rdMIX's movie, already about 15 a
+second in MAME, keeps its length.
+- The rate is the decoder's documented design figure, not measured on a cabinet; how a real
+  board decodes in detail is unknown.
+- `--mame-mdec` keeps MAME's timing, for comparing with it: the regress cases use it.
+  `HK_573_MDEC_RATE=N` (a test switch) sets another rate in macroblocks a second.
+
 ## Frame pacing
 
 The games don't run at 60 Hz. Each sets its own video timing, which HIRAKU runs as MAME does:
@@ -640,6 +685,51 @@ changes to the High performance plan when a game starts and back to yours when i
 back, the game menu between two games included. A plan you chose yourself is left alone, and a
 PC without that plan (some laptops have only Balanced) is told so in the log. The PC uses more
 power while it is on.
+
+**A PC game's hold-ups and pauses.** A PC game that hasn't drawn its next picture in time has its
+last one shown again, and a moment's hold-up is made up after it (its next frames drawn at once and
+not shown) so that a song's notes stay with its music. A longer one is the game's own pause (its
+next screen loading) and nothing is made up after it: the game's own cabinet shows a pause there,
+then the next screen's animation from its start. For the 64-bit PC games a hold-up over 100 ms is
+a pause (the other PC games: half a second); 0.17.0 and earlier made up the frames of a long pause
+beyond each half second all the same, a jump into the next screen's animation after the wait. The exit
+report's list of `the game's hold-ups` says after which ones frames were made up (`251.1 s: 17 (17
+made up)`). Test switches: `HK_PC_OWED_MS=N` (a pause from N ms on, any PC game), `HK_PC_PAUSE_OWES=1`
+(a long pause's frames beyond the limit made up, as before), `HK_PC_MAKE_UP=0` (nothing ever made
+up). The 64-bit PC games' loader also writes each hold-up of 80 ms or more into `pc.log` with where
+the game's main thread was during it: `hold-up: 640 ms from 251.1 s (picture 30122, scene -1): 160
+samples ...: running 74 %, waiting 20 %, in file calls 6 % ...; Direct3D on the stack 45 %, HIRAKU's
+code 1 %`, then its three commonest places and the game's own calls it was in (a thread of the
+loader's looks at the main thread every 4 ms once no picture has come for 16 ms; under Wine, where
+each look stops it for a millisecond or two, every 20 ms from 40 ms on; a look that stopped it
+longer than 20 ms, 250 under Wine, ends the looks for that hold-up, and the third after the first
+minute for the run; at
+most 400 lines a run, 20,000 with `HK_LOG_ALL_SLOW=1`;
+`HK_PC64_HOLDUP_MS=N`: from N ms, 0: off).
+
+**The 64-bit loader's waits that end late (Windows).** Short hitches between songs (the 64-bit PC
+beatmania IIDX's song list and result screens) came from waits of the game's main thread that ended
+10-28 ms late: its wait for HIRAKU's go, or for the graphics card's copy of its picture. The loader
+now measures every such wait. Its wait for the go: how long after HIRAKU gave the go it was seen, on
+HIRAKU's clock (Windows: both the performance counter's; under Wine, where the two clocks differ, the
+least difference seen stands for their offset), its event waits that ended signalled or by their
+1 ms, the longest of them, `SwitchToThread`'s turns, the thread's CPU cycles in it and its processor
+at its start and end; its wait for the card, the same. A go seen 4 ms or more late, a card's wait or
+copy and flush of 8 ms or more: a `pc.log` line each (`go seen late: the go for picture N (the run's
+second S) seen X ms after it was given (measured); ...`, `GPU wait long: picture N ...`), at most
+300 a run (20,000 with `HK_LOG_ALL_SLOW=1`), and a `late waits:` line with their counts and the time
+from one to the next at the exit. `scheduling: ...` says the process's priority class and affinity,
+the drawing thread's priority, affinity and ideal processor and the processors at the start and
+whenever they change (a look a second, the first 100 changes); `the game's scheduling: thread N
+SetThreadPriority(...)` lists the game's own calls that set its threads' processors and priorities
+(the multimedia class scheduler's too), the first 40 of each, passed on as they are. hiraku-pc's
+`the game late at` lines say the go's lateness `(measured)` from the loader, with how long the go
+took to give; its exit line counts the measured ones. Two switches: `HK_PC_GAME_PRIORITY` (Windows):
+the game's process gets hiraku-pc's own priority class (above normal, unless `--normal-priority`),
+where Windows starts it at normal; on by default for the 64-bit loader's games, `=0` off, `=1` the
+32-bit PC games too; the run log's `the game's process at priority class ...` says which.
+`HK_PC64_GO_SPIN_MS=N` (a test switch, 0 by default, at most 8): the loader's wait for the go polls
+for up to N ms before its event waits, the thread kept on its processor (a busy wait: more CPU).
 
 **Reading a log for breaks in the sound.** A break is a pull of the sound device's that found the
 queue short. Display sync runs each frame as a *burst* (the machine's work, its sound made as it
@@ -1512,4 +1602,8 @@ From pop'n music 15 on, the games are Windows programs. HIRAKU runs Konami's own
 
 **The effector (beatmania IIDX 10th style to EMPRESS):** Effect turns it on and VEFX steps through its modes, as on the cabinet: an echo or reverb (ECHO 1–5, REVERB 1–3, chosen with the VEFX slider), EQ ONLY and, from GOLD on, PITCH (−4 to +4 semitones, the tempo unchanged). The low-EQ, hi-EQ and filter sliders shape the sound in every mode, and from GOLD on the play volume slider sets the volume while the effector is on (about ±3 dB around its middle). The game works out what each setting means and hands it to the cabinet PC's Realtek sound driver, whose effects were what the speakers played; off the cabinet the driver isn't there, so the labels change and the sound doesn't. HIRAKU takes the driver's place and makes the effects in its own sound output. They are HIRAKU's own sounds, as no cabinet recording was at hand: an ECHO repeats longer the higher its number, a REVERB is a larger room, and the equaliser is the driver's 10 bands. PITCH delays the sound by about 15 ms while it's on; nothing else adds delay. `HK_PC_EFFECTOR_LOG=1` logs what the game sets. 9th style has no effect in HIRAKU: its program reads the sliders and makes none of the calls the later games make, so its cabinet made the effect some other way, not yet known.
 
-**The 64-bit PC games' picture (Windows; `--gpu-picture`):** each picture the game draws on the graphics card is read back into the PC's memory by HIRAKU's loader and sent to the card again by HIRAKU's window; on an IIDX cabinet's GTX 1650 the read-back alone took 3.4 to 6.7 ms a frame, as it waits for the card to finish the picture. HIRAKU's window shows the picture where the loader left it, while the game waits for its next frame, rather than copying it first (`HK_PC_COPY_PICTURE=1`: copied as before; with `--game-ahead`, or while the game catches up on owed frames, it is copied). `--gpu-picture` in the game's arguments (Game > Arguments..., or `HK_PC_GPU_PICTURE=1`) goes further: the loader copies the picture on the card into a texture it shares with HIRAKU's window, which copies it into its own picture there, so nothing goes through the PC's memory; everything after that (the picture modes, the overlays, the DXGI swap chain) is as before. It is for Windows only and off unless asked for. Where it can't be used (Linux, a window without its DXGI swap chain, a card or driver that can't share the textures) the log says "not usable here" and the game goes on with its pixels; while something needs the pixels on the PC (a recording, a screenshot, F12, mods with scripts, the game menu's picture of the game), the frames come the old way for that time by themselves, and a screenshot or recording asked for comes a frame or two after the key. Two variants are there for tests: `--gpu-picture-nowait` (the card's copy not waited for: a little faster, and a picture might tear) and `--gpu-picture-flip` (the picture turned the other way up, for a card that gives it upside down). The exit report says what happened: `hiraku-pc: the game's frame` (with `--gpu-picture` its "drawn and read back" holds the copy on the card and the wait for it), `hiraku-pc: the 64-bit loader's frame` (the game's own drawing, the read-back's two parts and its copy into the memory HIRAKU shares with the loader, the game's wait for its next go, and how many pictures were shown where they were, copied first or copied later to be shown again), and with `--gpu-picture` `hiraku-pc: the picture handed over on the GPU: N pictures by the textures, M by the pixels (...)`, ending "on to the end" when it stayed on, and its times (the loader's copy and flush, its wait for the card, the window's lock, copy and unlock). On Windows the loader also signals HIRAKU the moment a picture is ready, and HIRAKU signals the loader the moment the next frame may start, with or without `--gpu-picture`, where each used to look every half a millisecond or so; the same pictures and pacing, the waits only end sooner. `hiraku-pc: the pictures noticed: by the game's signal N, ...` says how each picture was noticed; `HK_PC_PICTURE_EVENT=0` has both look as before (the 32-bit PC games always do). A build with the tests has `hk-gpucheck.exe`, which tries the same hand-over step by step on the PC's card without a game and says whether the picture came out the right way up and in the right colours. All of this has run on one card and driver so far, an IIDX cabinet's GTX 1650: every picture of a song by the textures, the window's work a frame from 11.2 to 6.2 ms.
+**The 64-bit PC games' picture (Windows; `--gpu-picture`):** each picture the game draws on the graphics card is read back into the PC's memory by HIRAKU's loader and sent to the card again by HIRAKU's window; on an IIDX cabinet's GTX 1650 the read-back alone took 3.4 to 6.7 ms a frame, as it waits for the card to finish the picture. HIRAKU's window shows the picture where the loader left it, while the game waits for its next frame, rather than copying it first (`HK_PC_COPY_PICTURE=1`: copied as before; with `--game-ahead`, or while the game catches up on owed frames, it is copied). `--gpu-picture` in the game's arguments (Game > Arguments..., or `HK_PC_GPU_PICTURE=1`) goes further: the loader copies the picture on the card into a texture it shares with HIRAKU's window, which copies it into its own picture there, so nothing goes through the PC's memory; everything after that (the picture modes, the overlays, the DXGI swap chain) is as before. It is for Windows only. A game whose `game.toml` says `gpu_picture = true` in its `[pc]` table has it without asking (the 64-bit PC beatmania IIDX does: on a cabinet's GTX 1650 at 120 Hz the read-back alone outlasts the frame, and three cabinet days ran on the textures from the first picture to the last); `--no-gpu-picture` in the game's arguments, or `HK_PC_GPU_PICTURE=0`, reads its picture back as before. For the other games it is off unless asked for. Where it can't be used (Linux, a window without its DXGI swap chain, a card or driver that can't share the textures) the log says "not usable here" and the game goes on with its pixels; while something needs the pixels on the PC (a recording, a screenshot, F12, mods with scripts, the game menu's picture of the game), the frames come the old way for that time by themselves, and a screenshot or recording asked for comes a frame or two after the key. Two variants are there for tests: `--gpu-picture-nowait` (the card's copy not waited for: a little faster, and a picture might tear) and `--gpu-picture-flip` (the picture turned the other way up, for a card that gives it upside down). The exit report says what happened: `hiraku-pc: the game's frame` (with `--gpu-picture` its "drawn and read back" holds the copy on the card and the wait for it), `hiraku-pc: the 64-bit loader's frame` (the game's own drawing, the read-back's two parts and its copy into the memory HIRAKU shares with the loader, the game's wait for its next go, and how many pictures were shown where they were, copied first or copied later to be shown again), and with `--gpu-picture` `hiraku-pc: the picture handed over on the GPU: N pictures by the textures, M by the pixels (...)`, ending "on to the end" when it stayed on, and its times (the loader's copy and flush, its wait for the card, the window's lock, copy and unlock). On Windows the loader also signals HIRAKU the moment a picture is ready, and HIRAKU signals the loader the moment the next frame may start, with or without `--gpu-picture`, where each used to look every half a millisecond or so; the same pictures and pacing, the waits only end sooner. `hiraku-pc: the pictures noticed: by the game's signal N, ...` says how each picture was noticed; `HK_PC_PICTURE_EVENT=0` has both look as before (the 32-bit PC games always do). A build with the tests has `hk-gpucheck.exe`, which tries the same hand-over step by step on the PC's card without a game and says whether the picture came out the right way up and in the right colours. All of this has run on one card and driver so far, an IIDX cabinet's GTX 1650: every picture of a song by the textures, the window's work a frame from 11.2 to 6.2 ms.
+
+**The 64-bit PC games' fonts (Windows):** the 64-bit PC beatmania IIDX asks Windows for some of its own fonts by Japanese names written for a Japanese Windows; on a Windows set to another language those names reached Windows garbled and its text came out in Windows' default font. HIRAKU's loader now hands those names to Windows as the game meant them, so the game's own fonts are used whatever the PC's language (pc.log: `fonts: the game's 2 narrow GDI font calls read its face names as Shift-JIS`; `HK_PC64_FONT_SJIS=0` turns it off, `HK_PC64_FONT_LOG=1` logs each font the game makes and the face Windows gave). Under Wine the game always runs in Japanese and was not affected.
+
+**The 64-bit PC games' effector (sound effects):** the 64-bit PC beatmania IIDX makes its effector's sound (the Effect button's reverbs, echo, flanger, chorus, gargle, distortion and compressor; the EQ and filter of the sliders) with Windows' nine DirectSound effects. Under Wine all nine do nothing, and recent Windows 11 builds have no I3DL2 reverb at all, so the effector was silent on Linux and its "reverb EX" type silent on such a Windows. HIRAKU's loader now has its own of each, used under Wine and wherever Windows lacks one (Windows' own are kept where they exist): echo, EQ and gargle give Windows' samples, distortion and compressor do what Windows' do with the game's sound, the two reverbs, chorus and flanger are HIRAKU's own sound of the same kind (the I3DL2 reverb cannot be compared with Windows', which no longer has it). pc.log says which: `sound: the DirectSound I3DL2 reverb effect: HIRAKU's (Wine's own does nothing)`. `HK_PC64_REVERB=standin` uses HIRAKU's for all nine even where Windows has them, `passthrough` gives HIRAKU's objects with the effect left out (the old silent way, to compare), `off` leaves them all to Windows (or Wine); `HK_PC64_REVERB_LOG=1` logs each effect's settings as the game changes them and the time its sound takes. In the older cabinet's mode the five sliders (VEFX, low EQ, high EQ, filter, play volume) reach the game from a BIO2 board or from the controls `Volume 1` to `Volume 5`.

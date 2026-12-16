@@ -17,6 +17,7 @@
 
 #include "core/prof.h"
 #include "host/calltimes.h"
+#include "host/macro.h"
 #include "host/messages.h"
 #include "host/mods.h"
 #include "menu/font.h"
@@ -58,7 +59,9 @@ struct Script {
     bool memory = false;           // requires "memory": hk.read*/write*
     bool volume = false;           // requires "volume": hk.volume, hk.level
     bool files = false;            // requires "files": hk.file
+    bool press = false;            // requires "press": hk.press
     double volume_db = 0;          // hk.volume's: this script's adjustment (0 once it's stopped)
+    double part_db[mixlevel::kParts] = {0, 0};   // ... and of each part of the sound (hk.volume(db, "music"/"se"))
     std::string dir;               // the mod's folder (hk.file)
     bool big = false;              // core().mem()'s byte order
     std::unordered_map<std::string, int> regs;   // the core's registers by name (a hook's call)
@@ -220,15 +223,20 @@ void close_state(Script &s) {
 // the scripts' adjustments summed, for the window's volume stage (shell/mixlevel.h); a stopped
 // script's counts no more
 void volume_again() {
-    double sum = 0;
+    double sum = 0, parts[mixlevel::kParts] = {0, 0};
     for (const Script &x : g_scripts)
-        if (x.alive) sum += x.volume_db;
+        if (x.alive) {
+            sum += x.volume_db;
+            for (int p = 0; p < mixlevel::kParts; p++) parts[p] += x.part_db[p];
+        }
     mixlevel::set_adjust(sum);
+    for (int p = 0; p < mixlevel::kParts; p++) mixlevel::set_part((mixlevel::Part)p, parts[p]);
 }
 
 void stop(Script &s, const std::string &why) {
     if (!s.alive) return;
     s.volume_db = 0;
+    for (double &d : s.part_db) d = 0;
     s.alive = false;
     volume_again();
     s.stopped = why + " (in " + s.in + ")";
@@ -455,10 +463,29 @@ int l_has(lua_State *L) {
 // ---- the game's volume, its words, the mod's files ----------------------------------------------
 
 // hk.volume(db): this mod's adjustment of the game's output level, in dB (-24..+6; summed with the
-// other mods'), ramped by the window; its adjustment back (hk.volume() without one: as it is)
+// other mods'), ramped by the window; its adjustment back (hk.volume() without one: as it is).
+// hk.volume(db, part) / hk.volume(nil, part): the same for a part of the game's sound, "music" or "se",
+// on a core that has them ("volume-parts", hk.has): applied in the core's own mix (shell/mixlevel.h)
 int l_volume(lua_State *L) {
     Script &s = live(L);
     if (!s.volume) return luaL_error(L, "hk.volume: the mod's requires doesn't list \"volume\"");
+    if (!lua_isnoneornil(L, 2)) {
+        const char *name = luaL_checkstring(L, 2);
+        int p = 0;
+        while (p < mixlevel::kParts && strcmp(name, mixlevel::kPartNames[p]) != 0) p++;
+        if (p == mixlevel::kParts) return luaL_error(L, "hk.volume: no part '%s' (the parts: \"music\", \"se\")", name);
+        const std::vector<std::string> have = mods::capabilities();
+        if (std::find(have.begin(), have.end(), "volume-parts") == have.end())
+            return luaL_error(L, "hk.volume: this core can't set a part of the sound apart (hk.has(\"volume-parts\") says whether it can)");
+        if (!lua_isnoneornil(L, 1)) {
+            const lua_Number db = luaL_checknumber(L, 1);
+            luaL_argcheck(L, std::isfinite(db), 1, "a number of dB");
+            s.part_db[p] = std::clamp<double>(db, mixlevel::kMin, mixlevel::kMax);
+            volume_again();
+        }
+        lua_pushnumber(L, s.part_db[p]);
+        return 1;
+    }
     if (!lua_isnoneornil(L, 1)) {
         const lua_Number db = luaL_checknumber(L, 1);
         luaL_argcheck(L, std::isfinite(db), 1, "a number of dB");
@@ -539,6 +566,34 @@ int l_file(lua_State *L) {
         return 1;
     }
     lua_pushnil(L);
+    return 1;
+}
+
+// hk.press(name [, frames]): one of the game's controls (its name in the cabinet's table: "Coin 1")
+// pressed for `frames` frames (1-600, default 8) and let go, as a macro's press (host/macro.h: from
+// the next frame, after a macro or press already going, at least 16 frames apart). Requires "press"
+int l_press(lua_State *L) {
+    Script &s = live(L);
+    if (!s.press) return luaL_error(L, "hk.press: the mod's requires doesn't list \"press\"");
+    if (s.drawing) return luaL_error(L, "hk.press: not while drawing");
+    size_t n = 0;
+    const char *name = luaL_checklstring(L, 1, &n);
+    bool ok = n >= 1 && n <= 64;
+    for (size_t i = 0; i < n; i++) ok &= name[i] >= 0x20 && name[i] < 0x7f && name[i] != '"';
+    luaL_argcheck(L, ok, 1, "a control's name (1-64 plain characters, no quote)");
+    const lua_Integer frames = luaL_optinteger(L, 2, 8);
+    luaL_argcheck(L, frames >= 1 && frames <= 600, 2, "1 to 600 frames");
+    const bool queued = macro::post(s.mod + ": " + name, "press \"" + std::string(name, n) + "\" " + std::to_string(frames));
+    lua_pushboolean(L, queued);
+    return 1;
+}
+// hk.controls_read(): how many times the game has read its controls since it started (Core::
+// controls_read: a PC game's board polls), 0 before its first; nil where the core can't tell
+int l_controls_read(lua_State *L) {
+    live(L);
+    const int64_t n = core().controls_read();
+    if (n < 0) lua_pushnil(L);
+    else lua_pushinteger(L, (lua_Integer)n);
     return 1;
 }
 
@@ -1033,6 +1088,7 @@ int open(lua_State *L) {
                            {"counter", l_counter}, {"frame", l_frame},     {"time", l_time},           {"log", l_log},
                            {"notice", l_notice},   {"rgb", l_rgb},         {"has", l_has},             {"screen", l_screen},
                            {"volume", l_volume},   {"level", l_level},     {"word", l_word},           {"file", l_file},
+                           {"press", l_press},     {"controls_read", l_controls_read},
                            {nullptr, nullptr}};
     luaL_setfuncs(L, hk, 0);
     lua_pushinteger(L, mods::API);
@@ -1124,6 +1180,7 @@ int load(const std::string &mod, const std::string &folder, const std::string &f
     s.memory = has("memory");
     s.volume = has("volume");
     s.files = has("files");
+    s.press = has("press");
     {
         const size_t slash = file.find_last_of("/\\");
         s.dir = slash == std::string::npos ? "." : file.substr(0, slash);
@@ -1221,6 +1278,12 @@ void input(const std::string &name, int value) {
 }
 
 bool any() { return !g_scripts.empty(); }
+std::vector<std::string> game_layer_mods() {
+    std::vector<std::string> out;
+    for (const Script &s : g_scripts)
+        if (s.alive && s.draw_game && std::find(out.begin(), out.end(), s.mod) == out.end()) out.push_back(s.mod);
+    return out;
+}
 
 void draw_layers(int w, int h);   // (below: draw_game and draw_window)
 
@@ -1556,6 +1619,7 @@ void set_words(const std::vector<gamewords::Word> &words) { g_words = words; }
 void clear() {
     g_scripts.clear();   // (each closes its state)
     mixlevel::set_adjust(0);   // (the mods' volume: none)
+    for (int p = 0; p < mixlevel::kParts; p++) mixlevel::set_part((mixlevel::Part)p, 0);
     mixlevel::g_metering = false;
     g_game.clear();
     g_window.clear();

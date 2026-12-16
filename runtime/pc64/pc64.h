@@ -27,7 +27,9 @@ void pc64_patch(void *slot, void *fn);   // a pointer (an import or a vtable's) 
 // The pieces, each hooked into the game's DLL (game) or AVS2's core (avs) before the game starts
 int pc64_game_is_iidx(void);            // main.c: this run's game is a 64-bit PC IIDX (its DLL bm2dx.dll)
 void pc64_keystub_install(HMODULE game); // keystub.c: the license key (kbt.dll, kld.dll), shared by the boards
-void pc64_files_install(HMODULE game, const char *game_dir);   // files.c: the data mounted from the game's folder
+void pc64_files_install(HMODULE game, const char *game_dir, const char *program_dir);   // files.c: the data mounted from
+                                                                                          // the game's folder (program_dir: modules\, prop\)
+void pc64_fonts_install(HMODULE game);   // fonts.c: the game's Shift-JIS face names and letters read as such on any Windows (HK_PC64_FONT_SJIS=0: not)
 const char *pc64_files_last_miss(unsigned long *err);   // files.c: the last of its data files the game couldn't open (NULL: none)
 const char *pc64_data_folder(void);        // files.c: the game's data folder's name (plain_data, or data)
 const char *pc64_game_folder(void);        // ... the game's folder ("": the current one)
@@ -40,6 +42,7 @@ void pc64_acio_install(HMODULE game);       // acio.c: the older cabinet's card 
 void pc64_bi2a_install(HMODULE game);       // bi2a.c: the older cabinet's serial board (BIO2, BI2A firmware) at the game's imports
 void pc64_clock_install(HMODULE game);       // clock.c: a 64-bit PC IIDX's clock record, first-boot TEST
 unsigned pc64_clock_test_held(void);         // clock.c: TEST reported held on a first boot (the board reads it)
+void pc64_clock_before_boot(void);           // clock.c: the backup's hashed store there before AVS2 mounts it?
 void pc64_clock_poll(void);                  // clock.c: the clock-set once on a new backup (the board's poll calls it)
 const char *pc64_ami_rom(void);              // board.c: the AMI ROM's id string (the lid; the first boot's shop name)
 void pc64_net_install(HMODULE avs);        // net.c: the network card, e-AMUSEMENT's port, the keepalive
@@ -49,11 +52,12 @@ void pc64_span_end(void);               // link.c: the span's end (main.c's avs_
 void pc64_monitor_install(HMODULE game); // link.c: the monitor check's meter clock (a 64-bit PC IIDX)
 void pc64_touch_install(HMODULE game);     // touch.c: the touch screen
 void pc64_sound_install(HMODULE game);     // sound.c: the game's WASAPI output
-// reverb.c: DirectSound's I3DL2 reverb (dsdmo.dll) where Windows lacks it: HIRAKU's stand-in. Asked by
-// sound.c's CoCreateInstance for that class: Windows' answer, or the stand-in (HK_PC64_REVERB=standin/off)
+// reverb.c: DirectSound's nine effects (dsdmo.dll) as HIRAKU's stand-ins (the sound: fxdsp.c), under
+// Wine (whose own do nothing) and where Windows lacks one. Asked by sound.c's CoCreateInstance for
+// those classes: Windows' answer, or the stand-in (HK_PC64_REVERB=standin/passthrough/off)
 typedef HRESULT(WINAPI *pc64_cocreate_fn)(REFCLSID, LPUNKNOWN, DWORD, REFIID, LPVOID *);
-int pc64_reverb_clsid(REFCLSID c);
-HRESULT pc64_reverb_create(pc64_cocreate_fn real, REFCLSID c, LPUNKNOWN outer, DWORD ctx, REFIID iid, void **out);
+int pc64_dsfx_clsid(REFCLSID c);
+HRESULT pc64_dsfx_create(pc64_cocreate_fn real, REFCLSID c, LPUNKNOWN outer, DWORD ctx, REFIID iid, void **out);
 void pc64_sound_pos(unsigned *written, unsigned *played);   // sound.c: the stream's counters, for HK_PC64_SYNC_LOG
 void pc64_script_start(void);              // script.c: HK_SCRIPT's presses and touches (tests)
 int pc64_readable(const void *p, size_t n);   // readable.c: every byte of the range readable (VirtualQuery; never faults)
@@ -101,6 +105,18 @@ void pc64_note_pace(uint32_t us);   // link.c: the rig pacer's own hold (HK_PC64
 void pc64_note_devwait(int which, uint32_t us);   // display.c: WaitForVBlank(0)/GetRasterStatus(1) took us
 void pc64_waits_install(HMODULE game);   // waits.c: the game's main-thread waits from its DLL (HK_PC64_FRAME_LOG)
 void pc64_waits_window(void);   // waits.c: link.c's per-window top three wait sites
+// waits.c: the main thread's waits from the game's DLL since the last call (link.c's slow frame lines): their total, count and the
+// longest site; 0 when not counted (HK_PC64_SLOW_WAITS=1 or the frame log counts them)
+int pc64_waits_frame(uint32_t *sum_us, uint32_t *n, uint32_t *top_rva, const char **top_name, uint32_t *top_us);
+void pc64_note_present_enter(void);   // display.c: the game called its main screen's Present (link.c's slow frame lines)
+// display.c -> link.c: the GPU's copy of a picture handed over on the card (StretchRect, the query's issue and flush) and the wait
+// for it: its polls, SwitchToThread's turns and those that gave way, the thread's cycles in it, its processor at its start and end
+void pc64_note_gpu_wait(uint32_t copy_us, uint32_t flush_us, uint32_t wait_us, uint32_t polls, uint32_t switches, uint32_t gave,
+                        uint64_t cycles, DWORD p0, DWORD p1);
+// waits.c: the scheduling's state (the process's priority class and affinity, the drawing thread's priority, affinity and ideal
+// processor, the processors): a pc.log line at the first call and whenever it changed, looked at once a second (force: now)
+void pc64_sched_look(int force);
+double pc64_run_second(uint32_t go_host);   // inspect.c: the second of hiraku-pc's run of a go given at go_host (the hold-up lines' clock)
 
 // touch.c: a touch on the sub screen at (x, y) of its 1280x800: down, held 160 ms, up
 void pc64_touch(int x, int y);
@@ -152,8 +168,21 @@ void pc64_chart_format(unsigned chart, int old);
 // patches.c: the mods' memory patches (HK_PC_PATCHES), put in once the game is loaded, then each frame
 void pc64_patches_install(HMODULE game);
 void pc64_patches_apply(void);
+int pc64_patch_overlaps(uintptr_t lo, uintptr_t hi, uintptr_t *at);   // patches.c: a patch's bytes in [lo, hi) (*at: its address)
+// texts.c: the mods' [[text]]s longer than their room (HK_PC64_TEXTS), moved to a block near their module
+void pc64_texts_install(HMODULE game);
+BYTE *pc64_block_near(uintptr_t lo, uintptr_t hi, size_t size);   // texts.c: committed memory every byte of [lo, hi) reaches by 32 bits (read-write)
+// hooks.c: the mods' [[hook]]s and game scripts (HK_PC_FINDS, HK_PC_HOOKS, HK_PC_GAME_SCRIPTS: docs/MODS.md),
+// put in once the game's DLL is loaded and patched; each frame: those waiting for their bytes, the
+// scripts' on_picture; at exit: the kept stores written
+void pc64_hooks_install(HMODULE game);
+void pc64_hooks_frame(void);
+void pc64_hooks_exit(void);
+// glyphs.c: the mods' [[font]]s (HK_PC64_FONTS): letters the game's GDI face lacks drawn from a fallback face
+void pc64_glyphs_install(HMODULE game);
 void pc64_songs_install(HMODULE game);   // songs.c: songs the game left out, back from the mods' music data   // crt.c: its play screen's characters, scaled to the 4:3 picture
 void pc64_inspect_install(HMODULE game); // inspect.c: the debug switches' logs (HK_PC64_FILE/WIN/DISP/THREAD_LOG, off by default)
+void pc64_holdup_part(const void *fn, const char *name); // inspect.c: one of HIRAKU's functions, named in the hold-ups' lines
 // link.c: a fifth of a millisecond's nap
 void pc64_nap(void);
 void pc64_frame_log_exit(void);   // link.c: HK_PC64_FRAME_LOG's exit line + thread table (main.c calls it)
