@@ -60,6 +60,13 @@ target_link_libraries(gcu_replay PRIVATE hiraku_rt)
 add_executable(test_hiddesc hid/test_hiddesc.cpp)
 target_link_libraries(test_hiddesc PRIVATE hiraku_cabinet)
 add_test(NAME hid_outputs COMMAND test_hiddesc)
+# ... and their devices (runtime/host/hidout.cpp): the names lights files give them, two controllers
+# of one model told apart, the reports each is sent; against pretend devices (no HID device is opened)
+if(TARGET hiraku_hidout)
+  add_executable(test_hidout hid/test_hidout.cpp)
+  target_link_libraries(test_hidout PRIVATE hiraku_hidout)
+  add_test(NAME hid_devices COMMAND test_hidout)
+endif()
 
 # Konami ACIO devices on the PC (runtime/host/acio.h). Real card readers: the serial reader's dialogue against a pretend reader on a pseudo-terminal
 # (Linux only: Windows has no pseudo-terminals to pretend with)
@@ -386,6 +393,11 @@ add_executable(test_directsound host/test_directsound.cpp)
 target_include_directories(test_directsound PRIVATE ${CMAKE_SOURCE_DIR}/runtime)
 target_link_libraries(test_directsound PRIVATE Threads::Threads)
 add_test(NAME host_directsound COMMAND test_directsound)
+# Display sync's steering of the sound queue (runtime/host/audiofill.h): silence only where it can't be
+# avoided, against a simulated queue (late bursts, a re-synced grid, a device taking buffers)
+add_executable(test_audiofill host/test_audiofill.cpp)
+target_include_directories(test_audiofill PRIVATE ${CMAKE_SOURCE_DIR}/runtime)
+add_test(NAME host_audiofill COMMAND test_audiofill)
 
 add_executable(test_soundwatch host/test_soundwatch.cpp)
 target_include_directories(test_soundwatch PRIVATE ${CMAKE_SOURCE_DIR}/runtime)

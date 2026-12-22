@@ -1065,6 +1065,13 @@ msgctxt "Eemall"
 msgid "Shop:"
 msgstr "ショップ："
 
+#. after the shop's price, when the station's setting "A song's price" is another (%1 points)
+#: launcher/eemall.cpp
+#, qt-format
+msgctxt "Eemall"
+msgid "The price setting is %1 points: the shop isn't made again at it yet."
+msgstr "価格の設定は %1 ポイントです。ショップはまだこの価格で作り直されていません。"
+
 #: launcher/eemall.cpp
 msgctxt "Eemall"
 msgid "<b>Shop:</b> none. It sells the ee'MALL songs of pop'n music 12 and 13, and neither is added: add pop'n music 12 or 13 to open RECORDS and POLICE BOX."
@@ -1911,6 +1918,12 @@ msgstr "%1 を割り当て"
 msgctxt "LightsDialog"
 msgid "Choose the LED for <b>%1</b>. The selected output lights up, so you can see which one it is."
 msgstr "<b>%1</b> に使う LED を選んでください。選択中の出力が点灯するので、どれなのかがわかります。"
+
+#. "×" is the button beside a lamp that clears it
+#: launcher/lightsdialog.cpp
+msgctxt "LightsDialog"
+msgid "A lamp can light several LEDs: assign it again to add one (× clears them all)."
+msgstr "1 つのランプで複数の LED を点灯できます。もう一度割り当てると追加されます（× ですべてクリア）。"
 
 #: launcher/lightsdialog.cpp
 msgctxt "LightsDialog"
@@ -3068,6 +3081,11 @@ msgstr "ゲーム %1 はありません"
 msgctxt "MainWindow"
 msgid "%1 is not ready to play."
 msgstr "%1 はまだプレイできません。"
+
+#: launcher/mainwindow.cpp
+msgctxt "MainWindow"
+msgid "The ee'MALL shop is being made: the station starts when it is ready…"
+msgstr "ee'MALL のショップを作成中です。準備ができしだいステーションを起動します…"
 
 #: launcher/mainwindow.cpp
 #, qt-format
